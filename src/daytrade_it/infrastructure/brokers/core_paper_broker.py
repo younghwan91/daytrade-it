@@ -75,6 +75,17 @@ _BROKER_NAME = "core-paper"
 
 @dataclass
 class _Tracked:
+    """One paper order this broker handed out, and what became of it.
+
+    Attributes:
+        order: The `Order` AutoTrader placed.
+        intent: The core `OrderIntent` submitted to the paper book.
+        submitted_at: Submission time from the broker's clock (KST).
+        ord_no: The core broker's own order number.
+        fill: The core fill, once it happens.
+        cancelled: True once a cancel succeeded.
+    """
+
     order: Order
     intent: OrderIntent
     submitted_at: dt.datetime
@@ -85,7 +96,10 @@ class _Tracked:
 
 
 class CorePaperBroker(BrokerInterface):
-    """Real read-only market data + krx-quant-core paper fills."""
+    """Real read-only market data + krx-quant-core paper fills.
+
+    See the module docstring for the order-id format and status mapping.
+    """
 
     def __init__(
         self,
@@ -96,6 +110,15 @@ class CorePaperBroker(BrokerInterface):
         clock: Callable[[], dt.datetime] = now_kst,
         run_id: str | None = None,
     ) -> None:
+        """Wrap a read-only data broker with a krx-quant-core paper book.
+
+        Args:
+            data_broker: Broker that serves real quotes and minute bars (only read).
+            cash: Starting paper cash (KRW).
+            paper: Core paper broker; defaults to `fill_basis="through"`, no latency.
+            clock: Returns the current time (KST) for quotes and submissions.
+            run_id: Order-id prefix; defaults to 8 random hex characters.
+        """
         self._data = data_broker
         self._paper = paper or PaperBroker(fill_basis="through", latency_sec=0.0)
         self._cash = Decimal(cash)
@@ -107,23 +130,53 @@ class CorePaperBroker(BrokerInterface):
         self._orders: dict[str, _Tracked] = {}
 
     def _order_id(self, ord_no: str) -> str:
+        """Build the order id AutoTrader sees from a core order number.
+
+        Args:
+            ord_no: Core broker order number, e.g. "P000001".
+
+        Returns:
+            `"<run id>-<ord_no>"`.
+        """
         return f"{self._run_id}-{ord_no}"
 
     # -- connection: the data broker's ----------------------------------------
 
     def connect(self) -> bool:
+        """Connect the data broker unless it is already connected.
+
+        Returns:
+            True if the data broker is (now) connected.
+        """
         return True if self._data.is_connected else self._data.connect()
 
     def disconnect(self) -> None:
+        """Disconnect the data broker."""
         self._data.disconnect()
 
     @property
     def is_connected(self) -> bool:
+        """Report the data broker's connection state.
+
+        Returns:
+            True if the data broker is connected.
+        """
         return self._data.is_connected
 
     # -- market data: real, and fed to the paper broker ------------------------
 
     def get_quote(self, ticker: str) -> Quote:
+        """Fetch a real quote and feed it to the paper book, recording any fills.
+
+        Args:
+            ticker: Six-digit KRX code.
+
+        Returns:
+            The data broker's quote, unchanged.
+
+        Raises:
+            BrokerError: Propagated from the data broker's `get_quote`.
+        """
         quote = self._data.get_quote(ticker)
         last = float(quote.last_price) if quote.last_price is not None else None
         fills = self._paper.on_quote(
@@ -134,16 +187,42 @@ class CorePaperBroker(BrokerInterface):
         return quote
 
     def get_minute_bars(self, ticker: str, day: dt.date | None = None) -> list[MinuteBar]:
+        """Delegate minute bars to the data broker.
+
+        Args:
+            ticker: Six-digit KRX code.
+            day: Session date; None means today.
+
+        Returns:
+            The data broker's minute bars, oldest first.
+
+        Raises:
+            BrokerError: Propagated from the data broker.
+            NotImplementedError: If the data broker has no chart feed.
+        """
         return self._data.get_minute_bars(ticker, day)
 
     # -- account / positions: paper -------------------------------------------
 
     def get_account(self) -> Account:
+        """Report the paper cash balance.
+
+        Returns:
+            Account "PAPER" whose cash, buying power and equity all equal paper cash (KRW).
+        """
         return Account(
             account_id="PAPER", cash=self._cash, buying_power=self._cash, equity=self._cash
         )
 
     def get_positions(self) -> list[Position]:
+        """Re-quote tickers with resting orders, then list paper holdings.
+
+        Returns:
+            Positions with positive quantity from the core paper book.
+
+        Raises:
+            BrokerError: Propagated from the data broker's `get_quote`.
+        """
         self._refresh_resting()
         return [
             Position(
@@ -156,6 +235,18 @@ class CorePaperBroker(BrokerInterface):
     # -- orders: paper ----------------------------------------------------------
 
     def place_order(self, order: Order) -> OrderResult:
+        """Submit a tick-rounded LIMIT order to the paper book.
+
+        Args:
+            order: Order to place; must be LIMIT with a limit price.
+
+        Returns:
+            OrderResult in SUBMITTED status with a run-prefixed order id.
+
+        Raises:
+            OrderRejectedError: If the order is not LIMIT, has no limit price, or
+                the core paper broker rejects it.
+        """
         if order.order_type != OrderType.LIMIT or order.limit_price is None:
             raise OrderRejectedError(
                 message="paper broker accepts LIMIT orders only",
@@ -196,6 +287,15 @@ class CorePaperBroker(BrokerInterface):
         )
 
     def cancel_order(self, order_id: str) -> bool:
+        """Cancel a resting paper order.
+
+        Args:
+            order_id: Run-prefixed order id returned by `place_order`.
+
+        Returns:
+            True if cancelled; False if unknown, already filled or cancelled, or
+            the core cancel returned a non-zero code.
+        """
         tracked = self._orders.get(order_id)
         if tracked is None or tracked.fill is not None or tracked.cancelled:
             return False
@@ -206,6 +306,18 @@ class CorePaperBroker(BrokerInterface):
         return True
 
     def get_order_status(self, order_id: str) -> OrderStatus:
+        """Report a paper order's status, re-quoting its ticker first if it rests.
+
+        Args:
+            order_id: Run-prefixed order id returned by `place_order`.
+
+        Returns:
+            OrderStatus that is FILLED, CANCELLED or SUBMITTED.
+
+        Raises:
+            BrokerError: If the order id is unknown to this instance, or
+                propagated from the data broker's `get_quote`.
+        """
         tracked = self._orders.get(order_id)
         if tracked is None:
             raise OrderNotFoundError(
@@ -238,12 +350,21 @@ class CorePaperBroker(BrokerInterface):
         )
 
     def _refresh_resting(self, ticker: str | None = None) -> None:
-        """Quote each ticker with a resting paper order (or just `ticker`)."""
+        """Quote each ticker with a resting paper order (or just `ticker`).
+
+        Args:
+            ticker: Limit the refresh to this ticker; None refreshes all.
+        """
         codes = {o.code for o in self._paper.open_orders()}
         for code in sorted(codes if ticker is None else codes & {ticker}):
             self.get_quote(code)
 
     def _record_fill(self, fill: Fill) -> None:
+        """Move paper cash by the fill notional and attach the fill to its order.
+
+        Args:
+            fill: Core fill; a buy reduces cash, a sell adds to it (no costs).
+        """
         notional = Decimal(fill.price) * fill.qty
         self._cash += -notional if fill.side == "buy" else notional
         tracked = self._orders.get(self._order_id(fill.ord_no))

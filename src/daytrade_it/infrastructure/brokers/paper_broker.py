@@ -71,7 +71,13 @@ class PaperBrokerConfig:
 
 @dataclass
 class _OrderRecord:
-    """Internal order record for tracking."""
+    """Internal order record for tracking.
+
+    Attributes:
+        order: The order as placed.
+        result: Its result; `status` is mutated on cancel.
+        created_at: Record creation time (KST).
+    """
 
     order: Order
     result: OrderResult
@@ -128,7 +134,11 @@ class PaperBroker(BrokerInterface):
         self._price_cache: dict[str, Decimal] = {}
 
     def connect(self) -> bool:
-        """Establish connection (always succeeds for paper trading)."""
+        """Establish connection (always succeeds for paper trading).
+
+        Returns:
+            Always True.
+        """
         self._connected = True
         return True
 
@@ -138,11 +148,22 @@ class PaperBroker(BrokerInterface):
 
     @property
     def is_connected(self) -> bool:
-        """Check if broker is connected."""
+        """Check if broker is connected.
+
+        Returns:
+            True after `connect()` and before `disconnect()`.
+        """
         return self._connected
 
     def get_account(self) -> Account:
-        """Get current account information."""
+        """Get current account information.
+
+        Returns:
+            Account in KRW; buying power equals cash, equity adds position market value.
+
+        Raises:
+            RuntimeError: If not connected.
+        """
         self._ensure_connected()
         equity = self._calculate_equity()
         return Account(
@@ -154,7 +175,16 @@ class PaperBroker(BrokerInterface):
         )
 
     def get_positions(self) -> list[Position]:
-        """Get all open positions."""
+        """Get all open positions.
+
+        Positions are refreshed in place from the simulated price cache.
+
+        Returns:
+            Positions with non-zero quantity (negative means short).
+
+        Raises:
+            RuntimeError: If not connected.
+        """
         self._ensure_connected()
         # Update current prices before returning
         positions = []
@@ -169,7 +199,22 @@ class PaperBroker(BrokerInterface):
         return positions
 
     def place_order(self, order: Order) -> OrderResult:
-        """Place an order and simulate execution."""
+        """Place an order and simulate execution.
+
+        Market orders fill at once at the cached price plus cost-model slippage.
+        Limit orders fill only when the price crosses the limit and a draw under
+        `fill_probability` succeeds; otherwise they rest as SUBMITTED.
+
+        Args:
+            order: Order to simulate.
+
+        Returns:
+            OrderResult that is FILLED, SUBMITTED (resting limit) or REJECTED
+            (no price for a market order, or insufficient cash for a buy).
+
+        Raises:
+            RuntimeError: If not connected.
+        """
         self._ensure_connected()
 
         order_id = f"PO-{uuid.uuid4().hex[:12].upper()}"
@@ -257,7 +302,18 @@ class PaperBroker(BrokerInterface):
         return result
 
     def cancel_order(self, order_id: str) -> bool:
-        """Cancel an open order."""
+        """Cancel an open order.
+
+        Args:
+            order_id: Paper order id ("PO-...").
+
+        Returns:
+            True if the order was PENDING or SUBMITTED and is now CANCELLED;
+            False if unknown or already final.
+
+        Raises:
+            RuntimeError: If not connected.
+        """
         self._ensure_connected()
 
         if order_id not in self._orders:
@@ -272,7 +328,18 @@ class PaperBroker(BrokerInterface):
         return True
 
     def get_order_status(self, order_id: str) -> OrderStatus:
-        """Get current status of an order."""
+        """Get current status of an order.
+
+        Args:
+            order_id: Paper order id ("PO-...").
+
+        Returns:
+            OrderStatus built from the stored result.
+
+        Raises:
+            RuntimeError: If not connected.
+            ValueError: If the order id is unknown.
+        """
         self._ensure_connected()
 
         if order_id not in self._orders:
@@ -294,6 +361,16 @@ class PaperBroker(BrokerInterface):
 
         For paper trading, returns cached prices or generates simulated ones.
         In production, this would connect to a real market data feed.
+
+        Args:
+            ticker: Ticker whose price was set via `set_price` or a fill.
+
+        Returns:
+            Quote with a 3bp bid/ask spread around the cached price.
+
+        Raises:
+            RuntimeError: If not connected.
+            ValueError: If no price is cached for the ticker.
         """
         self._ensure_connected()
 
@@ -355,12 +432,20 @@ class PaperBroker(BrokerInterface):
         self._price_cache.clear()
 
     def _ensure_connected(self) -> None:
-        """Raise error if not connected."""
+        """Raise error if not connected.
+
+        Raises:
+            RuntimeError: If `connect()` has not been called.
+        """
         if not self._connected:
             raise RuntimeError("Broker not connected. Call connect() first.")
 
     def _calculate_equity(self) -> Decimal:
-        """Calculate total account equity."""
+        """Calculate total account equity.
+
+        Returns:
+            Cash plus the market value of positions that have one.
+        """
         equity = self._cash
         for pos in self._positions.values():
             if pos.market_value is not None:
@@ -371,6 +456,14 @@ class PaperBroker(BrokerInterface):
         """Check if a limit order should be filled.
 
         Returns dict with 'can_fill' bool and 'fill_price' if fillable.
+
+        Args:
+            order: Limit order to test.
+            current_price: Current simulated price.
+
+        Returns:
+            ``{"can_fill": bool, "fill_price": Decimal}``; `fill_price` is
+            `current_price` when fillable, else 0.
         """
         if order.limit_price is None:
             return {"can_fill": False, "fill_price": Decimal("0")}
@@ -400,6 +493,12 @@ class PaperBroker(BrokerInterface):
 
         `tax` is 증권거래세 (sell-side only, already 0 on buys per
         `KoreanCostModel.transaction_tax`).
+
+        Args:
+            order: The order being filled.
+            fill_price: Per-share fill price including slippage.
+            commission: Commission for the whole fill.
+            tax: Transaction tax for the whole fill.
         """
         ticker = order.ticker
         quantity = order.quantity
@@ -491,7 +590,17 @@ class PaperBroker(BrokerInterface):
         order: Order,
         message: str,
     ) -> OrderResult:
-        """Create a rejected order result."""
+        """Create a rejected order result.
+
+        Args:
+            order_id: Paper order id assigned to the attempt.
+            client_order_id: Client order id (given or generated).
+            order: The rejected order.
+            message: Rejection reason.
+
+        Returns:
+            OrderResult in REJECTED status with zero filled quantity.
+        """
         return OrderResult(
             order_id=order_id,
             client_order_id=client_order_id,

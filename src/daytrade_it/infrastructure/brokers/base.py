@@ -174,7 +174,12 @@ class Order:
     tick_size: Decimal | None = None
 
     def __post_init__(self) -> None:
-        """Validate and convert fields."""
+        """Validate and convert fields.
+
+        Raises:
+            ValueError: If a limit order has no ``limit_price``, or ``quantity`` or
+                ``lot_size`` is not positive.
+        """
         if not isinstance(self.quantity, Decimal):
             self.quantity = Decimal(str(self.quantity))
         if self.limit_price is not None and not isinstance(self.limit_price, Decimal):
@@ -236,12 +241,20 @@ class OrderResult:
 
     @property
     def is_filled(self) -> bool:
-        """Check if order is fully filled."""
+        """Check if order is fully filled.
+
+        Returns:
+            True when ``status`` is FILLED.
+        """
         return self.status == OrderStatusEnum.FILLED
 
     @property
     def is_active(self) -> bool:
-        """Check if order is still active (pending or partial)."""
+        """Check if order is still active (pending or partial).
+
+        Returns:
+            True when ``status`` is PENDING, SUBMITTED or PARTIAL.
+        """
         return self.status in (
             OrderStatusEnum.PENDING,
             OrderStatusEnum.SUBMITTED,
@@ -281,7 +294,16 @@ class OrderStatus:
 
 @dataclass(frozen=True)
 class MinuteBar:
-    """One 1-minute bar. `ts` is the bar's minute in KST, tz-naive (Kiwoom's clock)."""
+    """One 1-minute bar. `ts` is the bar's minute in KST, tz-naive (Kiwoom's clock).
+
+    Attributes:
+        ts: Bar minute, KST naive datetime.
+        open: Open price (KRW).
+        high: High price (KRW).
+        low: Low price (KRW).
+        close: Close price (KRW).
+        volume: Shares traded in the minute.
+    """
 
     ts: datetime
     open: Decimal
@@ -344,6 +366,9 @@ class Quote:
         reports ask=0; one locked at lower limit has bid=0. Averaging with
         the zero side halves the price -- a limit-up stock would read as a
         -50% crash. Returns 0 only when both sides are empty.
+
+        Returns:
+            Mid price, the non-zero side, or 0 when both sides are 0.
         """
         if self.bid > 0 and self.ask > 0:
             return (self.bid + self.ask) / 2
@@ -351,12 +376,20 @@ class Quote:
 
     @property
     def spread(self) -> Decimal:
-        """Calculate bid-ask spread."""
+        """Calculate bid-ask spread.
+
+        Returns:
+            ``ask - bid`` in price units.
+        """
         return self.ask - self.bid
 
     @property
     def spread_pct(self) -> Decimal:
-        """Calculate spread as percentage of mid price."""
+        """Calculate spread as percentage of mid price.
+
+        Returns:
+            Spread / mid * 100, or 0 when the mid price is 0.
+        """
         mid = self.mid_price
         if mid == 0:
             return Decimal("0")
@@ -478,6 +511,16 @@ class BrokerInterface(ABC):
 
         Not abstract: only brokers with a chart feed implement it, and callers
         treat NotImplementedError as "no intraday exit signal".
+
+        Args:
+            ticker: Six-digit KRX code.
+            day: Session date; None means today.
+
+        Returns:
+            Minute bars oldest first.
+
+        Raises:
+            NotImplementedError: Always, in this base implementation.
         """
         raise NotImplementedError
 
