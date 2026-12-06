@@ -31,6 +31,7 @@ from daytrade_it.infrastructure.brokers.base import (
     Quote,
 )
 from daytrade_it.shared.errors import BrokerError, OrderNotFoundError, OrderRejectedError
+from daytrade_it.shared.jsonl import read_jsonl
 
 
 class Clock:
@@ -333,6 +334,61 @@ async def test_restart_resumes_from_ledger(tmp_path: Path) -> None:
     restarted.manage()
     sells = [o for o in broker.orders if o.side == OrderSide.SELL]
     assert len(sells) == 1  # baseline kept from ledger, not re-snapshotted with the bot's share
+
+
+@pytest.mark.parametrize(
+    "bad_line",
+    [
+        '{"ts": "2026-09-14T09:59:00+09:00", "event": "entry_subm\n',  # cut mid-write
+        '{"ts": "2026-09-14T09:59:00+09:00", "event": "entry_submitted"}\n',  # no ticker
+    ],
+)
+async def test_damaged_ledger_restores_around_the_bad_line_and_allows_only_exits(
+    tmp_path: Path, bad_line: str
+) -> None:
+    """#19: the lost line may have been an order -- restore the rest, buy nothing new."""
+    broker, clock = FakeBroker(), Clock("10:00")
+    broker.positions["000660"] = 7  # user's own, in the baseline row
+    await _trader(tmp_path, broker, clock).enter(_signal("005930"))
+    broker.fill("0000001", "005930")
+    path = tmp_path / "ledger" / "2026-09-14.jsonl"
+    baseline_row, entry_row = path.read_text().splitlines(keepends=True)
+    path.write_text(baseline_row + bad_line + entry_row)
+
+    restarted = _trader(tmp_path, broker, clock)
+    await restarted.enter(_signal("035420"))
+    assert len(broker.orders) == 1  # no new entry on a damaged ledger
+
+    clock.now = clock.now.replace(hour=15, minute=10)
+    restarted.manage()
+    sells = [(o.ticker, o.quantity) for o in broker.orders if o.side == OrderSide.SELL]
+    assert sells == [("005930", 1)]  # the entry row after the bad line was restored
+    assert restarted._state.unreadable_lines == [2]
+    assert read_jsonl(path).rows[-1]["event"] == "exit_submitted"
+
+
+async def test_restart_after_truncated_last_line_appends_readable_rows(tmp_path: Path) -> None:
+    """#19: a crash mid-write must not glue the next row onto the broken one."""
+    broker, clock = FakeBroker(), Clock("10:00")
+    await _trader(tmp_path, broker, clock).enter(_signal("005930"))
+    broker.fill("0000001", "005930")
+    path = tmp_path / "ledger" / "2026-09-14.jsonl"
+    with path.open("a") as f:
+        f.write('{"ts": "2026-09-14T10:01:00+09:00", "event": "ent')  # no newline
+
+    restarted = _trader(tmp_path, broker, clock)
+    clock.now = clock.now.replace(hour=15, minute=10)
+    restarted.manage()
+    assert [(o.ticker, o.side) for o in broker.orders][-1] == ("005930", OrderSide.SELL)
+
+    read = read_jsonl(path)
+    assert read.bad_lines == [3]
+    assert read.rows[-1]["event"] == "exit_submitted"
+
+    again = _trader(tmp_path, broker, clock)
+    clock.now = clock.now.replace(hour=10, minute=30)  # inside the entry window
+    await again.enter(_signal("035420"))  # same damaged day: still no new entries
+    assert sum(o.side == OrderSide.BUY for o in broker.orders) == 1
 
 
 async def test_exit_is_not_blocked_by_kill_switch(

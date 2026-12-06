@@ -60,7 +60,11 @@ Safety design follows scalp-it's order-safety audit
   cancelled orders alike, without a price).
 
 State lives in an append-only JSONL ledger per trading day, so a crash-
-restart resumes with the same baseline, entries, and exits. The day's
+restart resumes with the same baseline, entries, and exits. A ledger line that
+cannot be read back (a write cut by a crash or a full disk) is skipped and the
+rest restored; since the skipped line may have been an order, the trader then
+makes no new entries or add-ons that day and only exits what it restored (#19).
+Appends first end a truncated last line so new rows stay readable. The day's
 `baseline` row also carries what a replay needs to rerun the day with the
 code and limits that actually traded it (2026-10-05): the git sha of the
 running checkout (`git rev-parse HEAD`, null if unavailable), the
@@ -116,6 +120,7 @@ from daytrade_it.infrastructure.brokers.base import (
     now_kst,
 )
 from daytrade_it.shared.errors import OrderNotFoundError
+from daytrade_it.shared.jsonl import MAX_LOGGED_LINE_NUMBERS, append_jsonl_line, read_jsonl
 from daytrade_it.shared.killswitch import stop_file_active
 from daytrade_it.shared.logging import get_logger
 
@@ -363,6 +368,10 @@ class _DayState:
     #: with them today. Any later holding above baseline may be another
     #: party's (scalp-it, the user) and is never sold (A-02).
     flat: set[str] = field(default_factory=set)
+    #: 1-based ledger line numbers that could not be restored (truncated or invalid
+    #: JSON, or a row `_apply` could not use); ``[0]`` when the file could not be read.
+    #: Non-empty means the state may be missing an order, so no new buys today (#19).
+    unreadable_lines: list[int] = field(default_factory=list)
 
 
 def rank_batch(items: list[tuple[TradingSignal, int, float]]) -> list[TradingSignal]:
@@ -682,8 +691,9 @@ class AutoTrader:
         """
         self._ledger_dir.mkdir(parents=True, exist_ok=True)
         row = {"ts": self._clock().isoformat(), "event": event, "live": self._live, **payload}
-        with self._ledger_path(self._today()).open("a") as f:
-            f.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+        append_jsonl_line(
+            self._ledger_path(self._today()), json.dumps(row, ensure_ascii=False, default=str)
+        )
         self._apply(row)
 
     def _apply(self, row: dict[str, Any]) -> None:
@@ -732,15 +742,50 @@ class AutoTrader:
         return self._clock().date()
 
     def _ensure_day(self) -> None:
-        """On a new day, reset the state and replay that day's ledger if it exists."""
+        """On a new day, reset the state and replay that day's ledger if it exists.
+
+        Every readable row is applied, before and after a damaged one. A line that cannot
+        be parsed or applied is skipped and its number kept in
+        ``_DayState.unreadable_lines``: the restored state may then be missing an entry,
+        fill or baseline row, so ``enter`` and the add-on refuse new buys for the rest of
+        the day while exits keep running on what was restored.
+        """
         today = self._today()
         if self._day == today:
             return
-        self._day, self._state = today, _DayState()
+        self._state = _DayState()
         path = self._ledger_path(today)
         if path.exists():
-            for line in path.open():
-                self._apply(json.loads(line))
+            self._restore(path)
+        self._day = today
+
+    def _restore(self, path: Path) -> None:
+        """Apply a ledger file to the fresh day state, skipping lines it cannot use.
+
+        Args:
+            path: The day's ledger file.
+        """
+        bad: list[int] = []
+        try:
+            read = read_jsonl(path, required_keys=("event",))
+        except OSError:
+            logger.exception("auto_trader: ledger unreadable", path=str(path))
+            bad = [0]
+        else:
+            bad = list(read.bad_lines)
+            for number, row in read.numbered_rows:
+                try:
+                    self._apply(row)
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    bad.append(number)
+        if bad:
+            self._state.unreadable_lines = sorted(bad)
+            logger.error(
+                "auto_trader: LEDGER DAMAGED -- restored readable rows, no new entries today",
+                path=str(path),
+                count=len(bad),
+                lines=self._state.unreadable_lines[:MAX_LOGGED_LINE_NUMBERS],
+            )
 
     def _ensure_baseline(self) -> bool:
         """Record today's holdings baseline (with git sha, limits and cash) once.
@@ -779,7 +824,8 @@ class AutoTrader:
 
         Skips (logged as ``auto_trader: entry skipped``) outside the entry window, on a
         repeat ticker, at the daily or concurrent caps, on a user-held ticker, with no ask,
-        over the notional cap or without deposit cash. When not live, records
+        over the notional cap, without deposit cash, or when the day's ledger had lines that
+        could not be restored (`_ensure_day`). When not live, records
         ``entry_dry_run`` instead of ordering. Broker and ``execute_trade`` errors are
         logged and recorded, never raised.
 
@@ -804,6 +850,8 @@ class AutoTrader:
 
         if signal.direction != SignalDirection.BUY:
             return skip("not a BUY signal")
+        if self._state.unreadable_lines:
+            return skip("ledger damaged (unreadable lines) -- no new entries today")
         if not (lim.entry_start <= now.time() < lim.entry_end):
             return skip("outside entry window")
         if ticker in self._state.entries:
@@ -1163,6 +1211,8 @@ class AutoTrader:
 
         if _kill_switch_on():
             return skip("kill switch")
+        if self._state.unreadable_lines:
+            return skip("ledger damaged (unreadable lines) -- no add-ons today")
         try:
             quote = self._broker.get_quote(ticker)
             cash = self._broker.get_account().cash
