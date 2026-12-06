@@ -15,12 +15,13 @@
 | 등급 | 건수 | ID |
 |---|---|---|
 | Critical | 0 | — |
-| High | 7 | A-01, A-02(+A-08), A-03, A-04, A-16, A-17, A-18 |
+| High | 8 | A-01, A-02(+A-08), A-03, A-04, A-16, A-17, A-18, A-19 |
 | Medium | 12 | A-05, A-06, A-07, B-01, B-02, B-03, B-04, B-06, B-08, B-11, B-12, O-01 |
 | Low | 17 | A-08~A-15, B-05, B-07, B-09, B-10, B-13, O-02, D-01~D-03 |
 
 실매매는 2026-09-17 부터 정지 상태라 A-02 의 실손 위험은 재개 전까지 잠재적이다. 지금 돌고 있는 `--paper`
-데몬에는 A-03·A-04 가 직접 걸린다(전진 게이트 입력 오염). A-16·A-17·A-18 은 파일별 심층 리뷰(`docs/code_reviews/`) 중 발견했다.
+데몬에는 A-03·A-04 가 직접 걸린다(전진 게이트 입력 오염). A-16~A-19 는 파일별 심층 리뷰(`docs/code_reviews/`) 중 발견했다. 심층 리뷰의 Medium 70건·Low 348건은
+각 파일 문서의 "심층 리뷰" 표에 있다(색인 `docs/code_reviews/README.md`).
 
 신뢰도: **확인** = 코드 경로를 끝까지 읽어 확인, **추정** = 경로는 확인했으나 트리거 조건이 운영 환경에 달림.
 
@@ -195,6 +196,12 @@
  def main() -> None:
 +    configure_logging(stream=sys.stderr)  # stdout 은 JSON-RPC 전용
 ```
+
+### [High] A-19 ML 예측기와 학습기의 클래스 라벨이 반대다 (확인 — 미사용 코드)
+
+- `src/daytrade_it/application/ml/predictor.py:97-99,209-215` 는 인덱스를 0=BUY, 1=SELL, 2=HOLD 로 읽고
+  `application/ml/trainer.py:37-39` 는 SELL=0, HOLD=1, BUY=2 로 라벨링한다. 학습한 모델을 서빙하면 SELL 이 BUY 가 된다.
+- `application/ml` 은 라이브·연구 호출자가 없다(B-11). 수정 대신 패키지 삭제로 처리한다(타입 힌트·docstring PR).
 
 ### [High] A-18 `logger.exception` 의 트레이스백이 로그에서 사라진다 (확인 — 운영 로그로 실측)
 
@@ -620,6 +627,7 @@ FastAPI·CLI 를 남길지(README 가 설치 절차로 안내한다)는 사용�
 | 4b | High | A-16 | `application/handlers/backtest.py`, `infrastructure/external/quant_airflow_db_client.py` | 회귀 가드: `src/` 의 일봉 직접 읽기 허용 목록 |
 | 4c | High | A-17 | `shared/logging/logger.py`, `interfaces/mcp/mcp_server.py` | 회귀 테스트: stdio 진입점 로그가 stderr 로 |
 | 4d | High | A-18 | `shared/logging/logger.py` | 회귀 테스트: JSON 로그에 트레이스백 포함 |
+| 4e | High | A-19 | `application/ml/` | 미사용 패키지 삭제(B-11 과 함께) |
 | 5 | Medium | A-05, A-07, A-06 | `auto_trader.py`, poller, `anthropic_client.py` | 실매매 재개 전 |
 | 6 | Medium | B-01, B-06 | `auto_trader.py`, `external/__init__.py` | 저위험 |
 | 7 | Medium | O-01 | `.env.example` | 문서성 |
