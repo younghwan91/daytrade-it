@@ -126,6 +126,7 @@ FastAPI·`gptq` CLI·websocket·Redis messaging·ML 모듈은 이전 미국 시�
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 런타임 데이터 흐름, 계층·호출 그래프, 외부 API·DB·파일·환경 변수 명세 |
 | [`AGENTS.md`](AGENTS.md) | 이 레포에서 작업하는 사람·코딩 에이전트용 규칙과 금지 사항 (`CLAUDE.md` 는 심링크) |
 | [`AUDIT_MASTER.md`](AUDIT_MASTER.md) | 정적 코드 감사 결과와 패치 로드맵 |
+| [`ROADMAP.md`](ROADMAP.md) | 남은 감사 항목의 우선순위(P1~P3), 구조 개선 방향, 실매매 재개 등 가드레일 |
 | [프로젝트 가이드](docs/guide.md) | 아키텍처, 환경 설정, 테스트 실행 방법 |
 | [`docs/research/README.md`](docs/research/README.md) | 리서치 인덱스, 포워드 게이트, 종료된 가설 |
 | [`docs/adr/`](docs/adr/README.md) | 아키텍처 결정 기록(ADR) |
