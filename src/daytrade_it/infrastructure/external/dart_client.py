@@ -1,11 +1,12 @@
 """DART disclosure poller, wrapping ``krx_news_client.DartScraper``.
 
-This is the DART half of Task 7's lightweight news poller, and also the
-fallback path the poller's circuit breaker (``news_poller.NewsPoller``)
-degrades to when Toss polling fails repeatedly -- DART's OpenAPI is an
-official, keyed API (unlike Toss's unofficial dashboard scrape), so it is
-the more reliable of the two, at the cost of only covering disclosures, not
-general market news.
+This is the DART counterpart of ``toss_news_client.TossNewsClient`` (Task 7).
+DART's OpenAPI is an official, keyed API (unlike Toss's unofficial dashboard
+scrape), so it is the more reliable of the two, at the cost of only covering
+disclosures, not general market news. No live code constructs this client
+today: ``scripts/news_signal_poller.py`` polls Toss only, and the entry risk
+gate reads disclosures from scalp-it's ``data/dart.db`` via
+``dart_disclosure_db`` instead.
 
 Per the task brief, this module only *surfaces* ``disclosure_type`` on the
 mapped domain entity for Phase 4's later risk-gate work to consume -- it
@@ -34,7 +35,7 @@ from daytrade_it.shared.logging import get_logger
 logger = get_logger(__name__)
 
 # Namespace UUID for generating deterministic article IDs from krx-news-client
-# disclosure IDs (mirrors TOSS_NEWS_NAMESPACE / TiingoClient's approach).
+# disclosure IDs (mirrors toss_news_client.TOSS_NEWS_NAMESPACE).
 DART_DISCLOSURE_NAMESPACE = UUID("2f1e9c2a-2b3a-4c5d-8e6f-1a2b3c4d5e6f")
 
 _EMPTY_CONTENT_FALLBACK = "(no content provided by DART)"
@@ -46,6 +47,9 @@ def _new_seen_cache() -> Deduplicator[KrxDisclosure]:
     Pinned explicitly: the library's default key for disclosures is
     ``dart:{rcept_no}``, but the uuid5 domain id here is derived from ``id``,
     so dedup keeps using the same value.
+
+    Returns:
+        An empty ``Deduplicator`` keyed by ``Disclosure.id``.
     """
     return Deduplicator(key=lambda d: d.id)
 
@@ -68,6 +72,13 @@ def map_dart_disclosure_to_domain(disclosure: KrxDisclosure) -> NewsArticle:
     full filing lives behind ``disclosure.url``. Content is synthesized from
     company + disclosure type so the domain entity's ``content``
     (min_length=1) is never violated.
+
+    Args:
+        disclosure: Disclosure as returned by ``DartScraper.scrape_disclosures()``.
+
+    Returns:
+        The domain ``NewsArticle`` with ``disclosure_type`` set (None when
+        empty); an invalid ticker is dropped (logged at debug).
     """
     disclosure_id = uuid5(DART_DISCLOSURE_NAMESPACE, disclosure.id)
 
@@ -133,9 +144,21 @@ class DartClient:
         )
 
     async def __aenter__(self) -> DartClient:
+        """Enter the async context.
+
+        Returns:
+            This client.
+        """
         return self
 
     async def __aexit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+        """Close the scraper on context exit; exceptions are not suppressed.
+
+        Args:
+            exc_type: Exception type raised in the block, or None.
+            exc_val: Exception instance raised in the block, or None.
+            exc_tb: Traceback of the exception, or None.
+        """
         await self.close()
 
     async def close(self) -> None:
@@ -153,6 +176,10 @@ class DartClient:
 
     async def poll_once(self) -> list[NewsArticle]:
         """Fetch today's/yesterday's DART disclosures and return only new ones.
+
+        Returns:
+            Domain articles for disclosures whose id was not returned by an
+            earlier poll of this client; they are added to the dedup cache.
 
         Raises:
             DartQuotaExceededError: Propagated as-is from the library when

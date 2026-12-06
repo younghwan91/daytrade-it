@@ -57,7 +57,17 @@ class SentimentAnalysis(BaseModel):
     @field_validator("sentiment_label")
     @classmethod
     def validate_sentiment_label(cls, v: str) -> str:
-        """Validate sentiment label is valid."""
+        """Validate sentiment label is valid.
+
+        Args:
+            v: Label as returned by the model (any case).
+
+        Returns:
+            The upper-cased label.
+
+        Raises:
+            ValueError: If the label is not BULLISH, BEARISH or NEUTRAL.
+        """
         valid_labels = {"BULLISH", "BEARISH", "NEUTRAL"}
         upper_v = v.upper()
         if upper_v not in valid_labels:
@@ -65,7 +75,11 @@ class SentimentAnalysis(BaseModel):
         return upper_v
 
     def to_sentiment(self) -> Sentiment:
-        """Convert to domain Sentiment value object."""
+        """Convert to domain Sentiment value object.
+
+        Returns:
+            ``Sentiment`` with the same score, label and confidence.
+        """
         return Sentiment(
             score=self.sentiment_score,
             label=SentimentLabel(self.sentiment_label),
@@ -106,7 +120,11 @@ class RateLimitState:
     reset_tokens_at: datetime | None = None
 
     def is_rate_limited(self) -> bool:
-        """Check if we're likely rate limited."""
+        """Check if we're likely rate limited.
+
+        Returns:
+            True if the last seen remaining-requests or remaining-tokens count is <= 0.
+        """
         if self.requests_remaining is not None and self.requests_remaining <= 0:
             return True
         return bool(self.tokens_remaining is not None and self.tokens_remaining <= 0)
@@ -195,7 +213,11 @@ class OpenAIClient:
         return self._total_usage
 
     async def _get_client(self) -> httpx.AsyncClient:
-        """Get or create the HTTP client."""
+        """Get or create the HTTP client.
+
+        Returns:
+            The open ``httpx.AsyncClient`` (recreated if it was closed).
+        """
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(
                 base_url=self._config.base_url,
@@ -215,11 +237,21 @@ class OpenAIClient:
             logger.debug("OpenAI client closed")
 
     async def __aenter__(self) -> OpenAIClient:
-        """Async context manager entry."""
+        """Async context manager entry.
+
+        Returns:
+            This client.
+        """
         return self
 
     async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        """Async context manager exit."""
+        """Async context manager exit.
+
+        Args:
+            exc_type: Exception type raised in the block, or None.
+            exc_val: Exception instance raised in the block, or None.
+            exc_tb: Traceback of the exception, or None.
+        """
         await self.close()
 
     def estimate_tokens(self, text: str) -> int:
@@ -255,7 +287,11 @@ class OpenAIClient:
         return input_cost + output_cost
 
     def _update_rate_limit_state(self, headers: httpx.Headers) -> None:
-        """Update rate limit state from response headers."""
+        """Update rate limit state from response headers.
+
+        Args:
+            headers: Response headers; ``x-ratelimit-*`` values are read when present.
+        """
         if "x-ratelimit-remaining-requests" in headers:
             self._rate_limit_state.requests_remaining = int(
                 headers["x-ratelimit-remaining-requests"]
@@ -275,7 +311,15 @@ class OpenAIClient:
                 pass
 
     def _update_usage_stats(self, usage: dict[str, int]) -> UsageStats:
-        """Update and return usage statistics."""
+        """Update and return usage statistics.
+
+        Args:
+            usage: The response's ``usage`` object (token counts).
+
+        Returns:
+            Usage and estimated USD cost of this single request; the running
+            totals in ``total_usage`` are incremented by the same amounts.
+        """
         prompt_tokens = usage.get("prompt_tokens", 0)
         completion_tokens = usage.get("completion_tokens", 0)
         total_tokens = usage.get("total_tokens", prompt_tokens + completion_tokens)
@@ -294,7 +338,14 @@ class OpenAIClient:
         )
 
     def _should_retry(self, status_code: int) -> bool:
-        """Determine if request should be retried based on status code."""
+        """Determine if request should be retried based on status code.
+
+        Args:
+            status_code: HTTP status code of the response.
+
+        Returns:
+            True for 429 and 500/502/503/504.
+        """
         # Retry on rate limits and server errors
         return status_code in {429, 500, 502, 503, 504}
 

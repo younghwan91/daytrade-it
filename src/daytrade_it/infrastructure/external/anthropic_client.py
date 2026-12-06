@@ -101,7 +101,21 @@ class SchemaError(ValueError):
 
 @dataclass(frozen=True)
 class ArticleFeatures:
-    """Fields extracted from one (article, company) pair."""
+    """Fields extracted from one (article, company) pair.
+
+    Attributes:
+        subject: Company's weight in the article: ``main``/``partial``/``mention``.
+        reports_price_move: Whether the article mainly reports a price move that
+            already happened. Recorded only; not used in ``score()``.
+        material_type: One of ``MATERIAL_TYPES``.
+        persistence: ``one_off``/``multi_quarter``/``structural``.
+        specificity: 0-3, how concrete the material is.
+        freshness: ``repeat``/``follow_up``/``new``.
+        surprise: 0-2. Recorded only; not used in ``score()``.
+        sentiment_direction: -1, 0 or 1 for the company's business.
+        sentiment_strength: 0-3.
+        scale_vs_size: ``unknown``/``small``/``medium``/``large`` relative to the company.
+    """
 
     subject: str
     reports_price_move: bool
@@ -115,7 +129,11 @@ class ArticleFeatures:
     scale_vs_size: str
 
     def magnitude(self) -> float:
-        """How large/durable/specific the material is, in [0, 1]."""
+        """How large/durable/specific the material is, in [0, 1].
+
+        Returns:
+            Weighted persistence/scale/specificity score divided by its maximum.
+        """
         raw = (
             _MAGNITUDE_WEIGHTS["persistence"] * _PERSISTENCE_SCORE[self.persistence]
             + _MAGNITUDE_WEIGHTS["scale"] * _SCALE_SCORE[self.scale_vs_size]
@@ -124,7 +142,12 @@ class ArticleFeatures:
         return raw / _MAGNITUDE_MAX
 
     def score(self) -> float:
-        """Signed material score in [-1, 1] -- the evaluated v2 rule."""
+        """Signed material score in [-1, 1] -- the evaluated v2 rule.
+
+        Returns:
+            0.0 for ``mention``; otherwise direction x strength/3, scaled by
+            ``0.5 + 0.5 * magnitude()``, halved for ``repeat``, clipped to [-1, 1].
+        """
         if self.subject == "mention":
             return 0.0
         s = self.sentiment_direction * (self.sentiment_strength / 3.0)
@@ -140,6 +163,11 @@ class ArticleFeatures:
         poller runs `SignalGenerator` with `min_confidence=0` so that the
         BUY set is exactly `score() > SIGNAL_THRESHOLD`, which is what was
         measured -- a second confidence gate was never evaluated.
+
+        Returns:
+            ``Sentiment`` with ``score()``, a BULLISH/BEARISH label when
+            ``|score| > SIGNAL_THRESHOLD`` (else NEUTRAL), and the
+            informational confidence in [0, 1].
         """
         score = self.score()
         confidence = 0.5 * (self.specificity / 3.0) + 0.5 * (_FRESHNESS_SCORE[self.freshness] / 2.0)
@@ -153,7 +181,18 @@ class ArticleFeatures:
 
 
 def _extract_json_object(text: str) -> dict[str, Any]:
-    """Pull the first JSON object out of `text` (tolerates fences/prose)."""
+    """Pull the first JSON object out of `text` (tolerates fences/prose).
+
+    Args:
+        text: Raw model output.
+
+    Returns:
+        The decoded object spanning the first balanced ``{...}``.
+
+    Raises:
+        SchemaError: If there is no ``{``, the braces never balance, or the
+            span is not valid JSON.
+    """
     start = text.find("{")
     if start < 0:
         raise SchemaError(f"No JSON object in response: {text[:120]!r}")
@@ -173,6 +212,18 @@ def _extract_json_object(text: str) -> dict[str, Any]:
 
 
 def _as_int(name: str, value: object) -> int:
+    """Coerce a schema field to ``int`` via its stripped string form.
+
+    Args:
+        name: Field name, for the error message.
+        value: Raw field value from the model's JSON.
+
+    Returns:
+        The integer value.
+
+    Raises:
+        SchemaError: If the value does not parse as an integer.
+    """
     try:
         return int(str(value).strip())
     except (TypeError, ValueError) as exc:
@@ -180,6 +231,18 @@ def _as_int(name: str, value: object) -> int:
 
 
 def _as_bool(name: str, value: object) -> bool:
+    """Coerce a schema field to ``bool``; accepts a bool or "true"/"false" (any case).
+
+    Args:
+        name: Field name, for the error message.
+        value: Raw field value from the model's JSON.
+
+    Returns:
+        The boolean value.
+
+    Raises:
+        SchemaError: If the value is neither a bool nor "true"/"false".
+    """
     if isinstance(value, bool):
         return value
     text = str(value).strip().lower()
@@ -189,6 +252,19 @@ def _as_bool(name: str, value: object) -> bool:
 
 
 def parse_features(raw: str | dict[str, Any]) -> ArticleFeatures:
+    """Validate model output against the fixed schema.
+
+    Args:
+        raw: Model response text (the first JSON object is extracted) or an
+            already-decoded dict.
+
+    Returns:
+        The validated ``ArticleFeatures``.
+
+    Raises:
+        SchemaError: If a field is missing, a categorical/numeric value is outside
+            its allowed set, a boolean is malformed, or no JSON object is found.
+    """
     payload = raw if isinstance(raw, dict) else _extract_json_object(raw)
 
     for field in fields(ArticleFeatures):
@@ -266,6 +342,21 @@ def build_prompt(
     category: str | None,
     full_body: bool = False,
 ) -> tuple[str, str]:
+    """Build the v2 (or full-body v4 shadow) prompt for one (article, company) pair.
+
+    Args:
+        code: Six-digit KRX code.
+        name: Company name.
+        market: Market name; ``"-"`` when None.
+        sector: Sector name; ``"-"`` when None.
+        title: Article title.
+        body: Dashboard summary, or the full body when ``full_body``.
+        category: Toss category; empty when None.
+        full_body: Use the v4 shadow template that labels ``body`` as the full text.
+
+    Returns:
+        ``(system, user)`` prompt texts.
+    """
     template = _USER_TEMPLATE_FULL_BODY if full_body else _USER_TEMPLATE
     user = template.format(
         code=code.strip(),
@@ -297,6 +388,14 @@ def request_payload(model: str, system: str, user: str) -> dict[str, Any]:
     - system 은 ``cache_control`` 블록으로 보낸다. 모델이 읽는 텍스트는 평문과 같다.
       Haiku 5.5 의 최소 캐시 접두는 512 토큰이라 지금 ``_SYSTEM``(약 200자)은 실제로는
       캐시되지 않는다 — 오류는 없고, system 이 길어지면 그때부터 캐시된다.
+
+    Args:
+        model: Model id, e.g. ``DEFAULT_MODEL``.
+        system: System prompt text.
+        user: User prompt text.
+
+    Returns:
+        JSON body for ``POST /v1/messages``.
     """
     return {
         "model": model,
@@ -308,7 +407,14 @@ def request_payload(model: str, system: str, user: str) -> dict[str, Any]:
 
 
 def response_text(body: dict[str, Any]) -> str:
-    """응답에서 첫 ``text`` 블록의 텍스트. thinking 등 다른 블록은 건너뛴다(없으면 "")."""
+    """응답에서 첫 ``text`` 블록의 텍스트. thinking 등 다른 블록은 건너뛴다(없으면 "").
+
+    Args:
+        body: Decoded Messages API response.
+
+    Returns:
+        Text of the first ``text`` content block, or "" if there is none.
+    """
     for block in body.get("content") or []:
         if isinstance(block, dict) and block.get("type") == "text":
             return str(block.get("text", ""))
@@ -322,6 +428,15 @@ class AnthropicClient:
     """
 
     def __init__(self, api_key: str | None = None, model: str = DEFAULT_MODEL) -> None:
+        """Create the client and its ``httpx.AsyncClient`` (30 s timeout).
+
+        Args:
+            api_key: Anthropic API key; falls back to ``ANTHROPIC_API_KEY``.
+            model: Model id sent with every request.
+
+        Raises:
+            ExternalAPIError: If no API key is passed or set in the environment.
+        """
         key = api_key or os.environ.get("ANTHROPIC_API_KEY")
         if not key:
             raise ExternalAPIError("ANTHROPIC_API_KEY not set")
@@ -330,15 +445,38 @@ class AnthropicClient:
         self._client = httpx.AsyncClient(timeout=30.0)
 
     async def close(self) -> None:
+        """Close the underlying HTTP client."""
         await self._client.aclose()
 
     async def __aenter__(self) -> AnthropicClient:
+        """Enter the async context.
+
+        Returns:
+            This client.
+        """
         return self
 
     async def __aexit__(self, *exc: object) -> None:
+        """Close the HTTP client on context exit; exceptions are not suppressed.
+
+        Args:
+            *exc: Exception type, value and traceback (all None on a clean exit).
+        """
         await self.close()
 
     async def _complete(self, system: str, user: str) -> str:
+        """Send one Messages API request.
+
+        Args:
+            system: System prompt text.
+            user: User prompt text.
+
+        Returns:
+            Text of the first ``text`` block of the response ("" if none).
+
+        Raises:
+            httpx.HTTPStatusError: If the API answers with a non-2xx status.
+        """
         response = await self._client.post(
             "https://api.anthropic.com/v1/messages",
             headers={
@@ -363,7 +501,25 @@ class AnthropicClient:
         category: str | None,
         full_body: bool = False,
     ) -> ArticleFeatures:
-        """Score one (article, company) pair, retrying on schema violations."""
+        """Score one (article, company) pair, retrying on schema violations.
+
+        Args:
+            code: Six-digit KRX code.
+            name: Company name.
+            market: Market name, or None.
+            sector: Sector name, or None.
+            title: Article title.
+            body: Dashboard summary, or the full body when ``full_body``.
+            category: Toss category, or None.
+            full_body: Use the v4 shadow prompt (full article body).
+
+        Returns:
+            The validated ``ArticleFeatures``.
+
+        Raises:
+            ExternalAPIError: If all ``_MAX_RETRIES + 1`` responses violate the schema.
+            httpx.HTTPStatusError: If the API answers with a non-2xx status (not retried).
+        """
         system, user = build_prompt(
             code=code,
             name=name,

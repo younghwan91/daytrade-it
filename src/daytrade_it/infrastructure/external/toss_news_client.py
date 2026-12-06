@@ -16,13 +16,13 @@ articles it has not already returned, using the library's stable
 ``NewsArticle.id`` (``f"{source}:{md5(url)[:12]}"``, per
 ``krx_news_client.scrapers.base.make_article_id``).
 
-Follows the same client-class conventions as ``tiingo_client.TiingoClient``:
-a settings-backed constructor, a ``close()`` for the underlying HTTP client,
-and a mapping function to the domain ``NewsArticle`` entity (mirroring
-``TiingoClient.NewsItem.to_domain_entity()``). The mapping here is a free
-function rather than a method on a Pydantic response model, because the
-"response model" is ``krx_news_client``'s own ``NewsArticle`` schema, which
-this repo does not own and should not subclass/monkeypatch.
+The client has a settings-backed constructor, a ``close()`` for the
+underlying HTTP client, and a free mapping function to the domain
+``NewsArticle`` entity (the same shape as ``dart_client.DartClient``). The
+mapping is a free function rather than a method on a Pydantic response
+model, because the "response model" is ``krx_news_client``'s own
+``NewsArticle`` schema, which this repo does not own and should not
+subclass/monkeypatch. The live consumer is ``scripts/news_signal_poller.py``.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ logger = get_logger(__name__)
 
 # Namespace UUID for generating deterministic article IDs from krx-news-client
 # article IDs, so the same Toss article maps to the same domain entity id
-# across polls/process restarts (mirrors TiingoClient's TIINGO_NAMESPACE).
+# across polls/process restarts (DART uses DART_DISCLOSURE_NAMESPACE the same way).
 TOSS_NEWS_NAMESPACE = UUID("b6a0f6a0-8e3b-4b1a-9b8a-6a2f2f2b9a1a")
 
 #: Fallback used when both the library's content and summary are empty, so
@@ -63,6 +63,9 @@ def _new_seen_cache() -> Deduplicator[KrxNewsArticle]:
 
     The key is pinned explicitly (not the library default) so the dedup key
     and the uuid5 domain id stay derived from the same value.
+
+    Returns:
+        An empty ``Deduplicator`` keyed by ``NewsArticle.id``.
     """
     return Deduplicator(key=lambda a: a.id)
 
@@ -72,7 +75,15 @@ def map_toss_article_to_domain(article: KrxNewsArticle) -> NewsArticle:
 
     Generates a deterministic UUID from the library's stable article id
     (``source:url-hash``) for consistency across polls, same pattern as
-    ``TiingoClient.NewsItem.to_domain_entity()``.
+    ``dart_client.map_dart_disclosure_to_domain()``. Tickers that fail
+    ``Ticker`` validation are dropped (logged at debug).
+
+    Args:
+        article: Article as returned by ``TossScraper.scrape_news()``.
+
+    Returns:
+        The domain ``NewsArticle``; ``content`` falls back to summary, then
+        title, then a placeholder so it is never empty.
     """
     article_id = uuid5(TOSS_NEWS_NAMESPACE, article.id)
 
@@ -138,9 +149,21 @@ class TossNewsClient:
         logger.info("TossNewsClient initialized", poll_interval=self.poll_interval)
 
     async def __aenter__(self) -> TossNewsClient:
+        """Enter the async context.
+
+        Returns:
+            This client.
+        """
         return self
 
     async def __aexit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+        """Close the scraper on context exit; exceptions are not suppressed.
+
+        Args:
+            exc_type: Exception type raised in the block, or None.
+            exc_val: Exception instance raised in the block, or None.
+            exc_tb: Traceback of the exception, or None.
+        """
         await self.close()
 
     async def close(self) -> None:
@@ -158,6 +181,10 @@ class TossNewsClient:
 
     async def poll_once(self) -> list[NewsArticle]:
         """Fetch the current Toss dashboard snapshot and return only new articles.
+
+        Returns:
+            Domain articles whose library id was not returned by an earlier
+            poll of this client; they are added to the dedup cache.
 
         Raises:
             TossNewsAPIError: If the underlying scraper call raises. Per-feed
@@ -231,6 +258,15 @@ async def fetch_article_detail(client: httpx.AsyncClient, url: str) -> dict | No
     model does not preserve. It also keeps the live path free of the
     scraper's request throttle and retry sleeps. URL/id parsing and the
     endpoint come from the library.
+
+    Args:
+        client: Shared HTTP client used for the single GET.
+        url: Toss article URL to derive the ``newsId`` from.
+
+    Returns:
+        ``{"news_id": ..., **result.kr}``, or None when the URL has no news id,
+        the request fails or is non-2xx, the body is not JSON, or
+        ``result.kr`` is missing/empty. Never raises for those cases.
     """
     news_id = news_id_from_url(url)
     if news_id is None:
@@ -257,5 +293,14 @@ async def fetch_article_detail(client: httpx.AsyncClient, url: str) -> dict | No
 
 
 def extract_full_body(detail: dict, max_chars: int = 3000) -> str:
-    """Article text from a detail payload: body blocks only, HTML tags stripped."""
+    """Article text from a detail payload: body blocks only, HTML tags stripped.
+
+    Args:
+        detail: Payload returned by ``fetch_article_detail``.
+        max_chars: Truncate the text to this many characters.
+
+    Returns:
+        The body text from ``krx_news_client``'s ``extract_body_text``,
+        truncated to ``max_chars``.
+    """
     return extract_body_text(detail.get("content"))[:max_chars]
