@@ -315,8 +315,9 @@ class CorePaperBroker(BrokerInterface):
             OrderStatus that is FILLED, CANCELLED or SUBMITTED.
 
         Raises:
-            BrokerError: If the order id is unknown to this instance, or
-                propagated from the data broker's `get_quote`.
+            OrderNotFoundError: If the order id is unknown to this instance
+                (including ids from an earlier process).
+            BrokerError: Propagated from the data broker's `get_quote`.
         """
         tracked = self._orders.get(order_id)
         if tracked is None:

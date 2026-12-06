@@ -459,7 +459,7 @@ class SimBroker(BrokerInterface):
             SUBMITTED status with the full quantity remaining.
 
         Raises:
-            BrokerError: If the order is not open (filled, cancelled or unknown).
+            OrderNotFoundError: If the order is not open (filled, cancelled or unknown).
         """
         self._sync()
         o = self._open.get(order_id)

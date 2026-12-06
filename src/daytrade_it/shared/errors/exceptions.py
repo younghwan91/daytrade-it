@@ -735,6 +735,15 @@ class OrderNotFoundError(BrokerError):
         broker_name: str | None = None,
         order_id: str | None = None,
     ) -> None:
+        """Create an order-not-found error.
+
+        Args:
+            message: Human-readable error message.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+            broker_name: Broker that was asked about the order.
+            order_id: Broker order ID, added to ``details`` when given.
+        """
         details = details or {}
         if order_id:
             details["order_id"] = order_id

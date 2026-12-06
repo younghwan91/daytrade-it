@@ -404,8 +404,9 @@ class KiwoomBroker(BrokerInterface):
             OrderStatus (SUBMITTED or PARTIAL) for the open order.
 
         Raises:
-            BrokerError: If not connected, the Kiwoom call fails, or the order
-                is not in the unfilled list (filled or cancelled).
+            OrderNotFoundError: If the lookup succeeded but the order is not in
+                the unfilled list (filled or cancelled).
+            BrokerError: If not connected or the Kiwoom call fails.
         """
         self._ensure_connected()
         try:
