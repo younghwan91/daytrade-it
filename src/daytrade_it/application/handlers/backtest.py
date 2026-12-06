@@ -7,7 +7,11 @@ As of Task 13 (Phase 5), this handler:
   - Sources historical daily bars from Task 6's read-only
     ``QuantAirflowDBClient`` (``daily_bars_adjusted``, split-adjusted KRW
     OHLCV) instead of the previously-wired-but-dead ``PolygonClient``
-    (flagged as never actually connected in Task 8's report).
+    (flagged as never actually connected in Task 8's report). Rows from
+    2026-09-14 (``AFTERMARKET_FROM``) carry KRX after-market trades in
+    high/low/close/volume and are rebuilt from regular-session minute bars
+    (``patch_regular_session``); ``tests/unit/test_src_daily_bar_gate.py``
+    keeps new ``src`` code from reading the daily table directly.
   - Replays the bars through krx-quant-core's ``run_replay`` (2026-09-16):
     orders go through core ``OrderManager``/``PaperBroker`` with conservative
     through-close limit fills, and every closed trade is costed by core
@@ -41,12 +45,16 @@ from krx_quant_core.market.session import KST
 
 from daytrade_it.domain.entities.stock import Exchange
 from daytrade_it.domain.services.cost_model import KoreanCostModel
+from daytrade_it.domain.services.krx_session import AFTERMARKET_FROM
 from daytrade_it.domain.value_objects import Ticker
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
     from daytrade_it.infrastructure.external.quant_airflow_db_client import (
         AdjustedDailyBar,
         QuantAirflowDBClient,
+        RegularSessionDailyBar,
     )
 
 logger = structlog.get_logger(__name__)
@@ -62,6 +70,48 @@ _REPLAY_GUARD = OrderGuardConfig(
     max_orders_per_code=0,
     max_orders_total=0,
 )
+
+
+def patch_regular_session(
+    bars: Sequence[AdjustedDailyBar], regular: Iterable[RegularSessionDailyBar]
+) -> list[AdjustedDailyBar]:
+    """`bars` with after-market-contaminated rows rebuilt from regular-session minute bars.
+
+    From ``AFTERMARKET_FROM`` (2026-09-14) the high/low/close/volume/trade_value of
+    ``daily_bars_adjusted`` include KRX after-market trades; only the open is clean. Rows on
+    or after it get those fields from the same session's `regular` aggregate (open, code,
+    date and source are kept); a contaminated row without an aggregate (no regular-session
+    minute bars, or no close) is dropped rather than kept with daily values -- the same rule
+    as the research gate ``scripts/eval/krx_session.py`` ``regular_daily`` (NaN there).
+    Rows before the cutoff are returned unchanged.
+
+    Adjustment caveat: ``minute_bars`` are as traded, not split-adjusted. ``regular_daily``
+    patches the unadjusted ``daily_bars``, so its rows are all as traded; here the patched
+    fields are as traded while the open (and every row before the cutoff) is split-adjusted.
+    That is consistent only if no split/consolidation or other price adjustment took effect
+    after the row's date. Across such an event the patched rows are off by its ratio.
+    """
+    by_session = {(r.code, r.date): r for r in regular if r.close is not None}
+    out: list[AdjustedDailyBar] = []
+    for bar in bars:
+        if bar.date < AFTERMARKET_FROM:
+            out.append(bar)
+            continue
+        session = by_session.get((bar.code, bar.date))
+        if session is None:
+            continue
+        out.append(
+            bar.model_copy(
+                update={
+                    "high": session.high,
+                    "low": session.low,
+                    "close": session.close,
+                    "volume": session.volume,
+                    "trade_value": session.trade_value,
+                }
+            )
+        )
+    return out
 
 
 @dataclass
@@ -190,14 +240,34 @@ class BacktestHandler:
         # quant-airflow TimescaleDB client (split-adjusted daily bars).
         # QuantAirflowDBClient's query methods are blocking (psycopg2), so
         # each fetch runs off the event loop via asyncio.to_thread.
+        # From AFTERMARKET_FROM the daily rows' high/low/close/volume include KRX
+        # after-market trades, so those rows are rebuilt from regular-session minute bars
+        # (patch_regular_session); rows without minute bars are dropped.
+        start, end = command.start_date.date(), command.end_date.date()
         price_data: dict[str, list[AdjustedDailyBar]] = {}
         for ticker in command.tickers:
-            bars = await asyncio.to_thread(
+            raw = await asyncio.to_thread(
                 self._market_data.get_adjusted_daily_bars,
                 Ticker(value=ticker),
-                start=command.start_date.date(),
-                end=command.end_date.date(),
+                start=start,
+                end=end,
             )
+            regular: list[RegularSessionDailyBar] = []
+            if any(b.date >= AFTERMARKET_FROM for b in raw):
+                regular = await asyncio.to_thread(
+                    self._market_data.get_regular_session_daily_bars,
+                    Ticker(value=ticker),
+                    start=max(start, AFTERMARKET_FROM),
+                    end=end,
+                )
+            bars = patch_regular_session(raw, regular)
+            if dropped := len(raw) - len(bars):
+                log.warning(
+                    "Dropped after-market-contaminated daily bars without regular-session "
+                    "minute bars",
+                    ticker=ticker,
+                    dropped=dropped,
+                )
             # Rows with no close price are unusable for signal/trade
             # simulation (e.g. halted-day placeholder rows); drop them.
             price_data[ticker] = [b for b in bars if b.close is not None]
