@@ -28,6 +28,16 @@ Safety design follows scalp-it's order-safety audit
   first order and kept in the ledger. Tickers held in it are never bought,
   and exits sell at most `held - baseline`, so the user's own shares are
   never sold.
+- A-02 finished tickers: once a ticker's exit order resolves (filled, or gone
+  from the unfilled list), the ticker is `flat` for the rest of the day and
+  nothing more is sold. `held - baseline` cannot tell the trader's share from
+  one scalp-it or the user buys later on the shared account; a share of ours
+  that is still there is logged by `report_leftovers`, never sold blind. A
+  stale exit is re-sent only after the broker confirms its cancel
+  (`exit_cancelled`); a refused cancel waits for the next tick (A-08).
+  "Gone" means the broker raised `OrderNotFoundError` (its lookup worked and
+  the order was not listed); any other status-lookup error (rate limit on the
+  shared app key, network) resolves nothing and is retried on a later tick.
 - C-3 size: every entry goes through `execute_trade` (1-share hard cap,
   LIMIT-only, price band, kill switch, duplicate-entry and risk gates);
   one entry per ticker per day; daily and concurrent caps below.
@@ -84,6 +94,7 @@ from daytrade_it.infrastructure.brokers.base import (
     OrderType,
     now_kst,
 )
+from daytrade_it.shared.errors import OrderNotFoundError
 from daytrade_it.shared.killswitch import stop_file_active
 from daytrade_it.shared.logging import get_logger
 
@@ -235,8 +246,13 @@ class _DayState:
     exit_attempts: dict[str, int] = field(default_factory=dict)
     add_ons: dict[str, dict[str, Any]] = field(default_factory=dict)
     open_add_on_orders: dict[str, dict[str, Any]] = field(default_factory=dict)
-    #: Exit orders still polled for a fill price; popped on `exit_resolved`.
+    #: Exit orders still polled for a fill price; popped on `exit_resolved`
+    #: and on `exit_cancelled` (our own cancel before a re-priced retry).
     open_exit_orders: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: Tickers whose exit order resolved (`exit_resolved`): the trader is done
+    #: with them today. Any later holding above baseline may be another
+    #: party's (scalp-it, the user) and is never sold (A-02).
+    flat: set[str] = field(default_factory=set)
 
 
 def rank_batch(items: list[tuple[TradingSignal, int, float]]) -> list[TradingSignal]:
@@ -457,6 +473,10 @@ class AutoTrader:
                 s.open_exit_orders[row["order_id"]] = row
         elif ev == "exit_resolved":
             s.open_exit_orders.pop(row["order_id"], None)
+            s.flat.add(row["ticker"])
+        elif ev == "exit_cancelled":
+            # Our cancel of a stale exit succeeded: a retry follows, not flat.
+            s.open_exit_orders.pop(row["order_id"], None)
         elif ev in ("add_on_submitted", "add_on_failed", "add_on_dry_run"):
             s.add_ons[row["ticker"]] = row
             if row.get("order_id"):
@@ -616,17 +636,22 @@ class AutoTrader:
     def _open_position_count(self) -> int | None:
         """Pending entry orders plus shares the trader holds above baseline.
 
-        An entry that was cancelled unfilled frees its slot; None if the
-        account can't be read (the caller then refuses to enter).
+        An entry that was cancelled unfilled frees its slot, and so does a
+        `flat` ticker (exit resolved): a holding there may be another party's
+        (A-02). None if the account can't be read (the caller then refuses to
+        enter).
         """
         try:
             held = {p.ticker: int(p.quantity) for p in self._broker.get_positions()}
         except Exception:
             logger.exception("auto_trader: positions lookup failed")
             return None
-        baseline = self._state.baseline or {}
-        pending = {row["ticker"] for row in self._state.open_entry_orders.values()}
-        holding = {t for t in self._state.entries if held.get(t, 0) - baseline.get(t, 0) > 0}
+        s = self._state
+        baseline = s.baseline or {}
+        pending = {row["ticker"] for row in s.open_entry_orders.values()}
+        holding = {
+            t for t in s.entries if t not in s.flat and held.get(t, 0) - baseline.get(t, 0) > 0
+        }
         return len(pending | holding)
 
     # -- management ------------------------------------------------------------
@@ -671,11 +696,24 @@ class AutoTrader:
             ticker = row["ticker"]
             try:
                 status = self._broker.get_order_status(order_id)
-            except Exception:
-                # Entries: the TTL path (`_cancel_entry`) owns "not found" --
-                # a transient API error must not stop a stale order's cancel.
+            except OrderNotFoundError:
+                # Entries and add-ons: the TTL path (`_cancel_entry`,
+                # `_cancel_add_on`) owns "not found".
                 if role == "exit":
                     self._record("exit_resolved", order_id=order_id, ticker=ticker, reason="gone")
+                continue
+            except Exception:
+                # A failed lookup (rate limit on the shared app key, network)
+                # says nothing about the order: resolving an exit on it would
+                # stop selling our share for the day (A-02). Retried after
+                # `exit_check_every`; nothing is sent from here.
+                logger.warning(
+                    "auto_trader: order status lookup failed (retried)",
+                    order_id=order_id,
+                    ticker=ticker,
+                    role=role,
+                    exc_info=True,
+                )
                 continue
             if self._record_fill_if_done(order_id, ticker, role, status):
                 reason = "filled" if status.filled_quantity > 0 else "gone"
@@ -851,8 +889,18 @@ class AutoTrader:
     def _cancel_add_on(self, order_id: str, ticker: str, *, reason: str) -> None:
         try:
             status = self._broker.get_order_status(order_id)
-        except Exception:
+        except OrderNotFoundError:
             self._record("add_on_resolved", order_id=order_id, ticker=ticker, reason=reason)
+            return
+        except Exception:
+            # Failed lookup: the order may still rest. Keep it open; the next
+            # tick looks again (no cancel or order is sent on a guess).
+            logger.warning(
+                "auto_trader: add-on status lookup failed (retried next tick)",
+                order_id=order_id,
+                ticker=ticker,
+                exc_info=True,
+            )
             return
         if self._record_fill_if_done(order_id, ticker, "add_on", status):
             self._record("add_on_resolved", order_id=order_id, ticker=ticker, reason=reason)
@@ -877,10 +925,20 @@ class AutoTrader:
     def _cancel_entry(self, order_id: str, ticker: str, *, reason: str) -> None:
         try:
             status = self._broker.get_order_status(order_id)
-        except Exception:
+        except OrderNotFoundError:
             # Not in the unfilled list: filled or already gone. Positions
             # are the truth for whether shares exist (N-3).
             self._record("entry_resolved", order_id=order_id, ticker=ticker, reason=reason)
+            return
+        except Exception:
+            # Failed lookup: the order may still rest. Keep it open so the
+            # next tick looks again and cancels it then.
+            logger.warning(
+                "auto_trader: entry status lookup failed (retried next tick)",
+                order_id=order_id,
+                ticker=ticker,
+                exc_info=True,
+            )
             return
         if self._record_fill_if_done(order_id, ticker, "entry", status):
             self._record("entry_resolved", order_id=order_id, ticker=ticker, reason=reason)
@@ -901,33 +959,60 @@ class AutoTrader:
         else:
             logger.error("auto_trader: cancel refused by broker", order_id=order_id, ticker=ticker)
 
-    def _own_holdings(self) -> dict[str, int] | None:
-        """Shares the trader bought today and still holds; None if unreadable."""
+    def _above_baseline(self) -> dict[str, int] | None:
+        """Shares held above the day's baseline, per ticker; None if unreadable."""
         try:
             held = {p.ticker: int(p.quantity) for p in self._broker.get_positions()}
         except Exception:
             logger.exception("auto_trader: positions lookup failed")
             return None
         baseline = self._state.baseline or {}
-        own = {}
-        for ticker in self._state.entries:
-            if ticker in self._state.never_filled:
+        above = {t: q - baseline.get(t, 0) for t, q in held.items()}
+        return {t: q for t, q in above.items() if q > 0}
+
+    def _own_from(self, above: Mapping[str, int]) -> dict[str, int]:
+        """The part of `above` that is the trader's to sell.
+
+        Skips tickers never filled and tickers already `flat` (exit resolved):
+        a holding there may be another party's on the shared account (A-02).
+        """
+        s = self._state
+        own: dict[str, int] = {}
+        for ticker in s.entries:
+            if ticker in s.never_filled or ticker in s.flat:
                 continue
-            cap = 2 if ticker in self._state.add_ons else 1
-            qty = min(held.get(ticker, 0) - baseline.get(ticker, 0), cap)
+            cap = 2 if ticker in s.add_ons else 1
+            qty = min(above.get(ticker, 0), cap)
             if qty > 0:
                 own[ticker] = qty
         return own
+
+    def _own_holdings(self) -> dict[str, int] | None:
+        """Shares the trader bought today and still holds; None if unreadable."""
+        above = self._above_baseline()
+        return None if above is None else self._own_from(above)
 
     def report_leftovers(self) -> dict[str, int] | None:
         """Call at shutdown: record and loudly log any share still held."""
         self._ensure_day()
         if not self._state.entries:
             return {}
-        own = self._own_holdings()
+        above = self._above_baseline()
+        if above is None:
+            return None
+        own = self._own_from(above)
         if own:
             logger.error("auto_trader: POSITIONS LEFT OPEN AT SHUTDOWN", positions=own)
             self._record("overnight_positions", positions=own)
+        unverified = {t: q for t, q in above.items() if t in self._state.flat}
+        if unverified:
+            # Either another party bought after our exit, or our exit order
+            # left the unfilled list without filling (e.g. cancelled outside
+            # this process). Not sold either way -- check the account by hand.
+            logger.warning(
+                "auto_trader: held above baseline in tickers whose exit resolved (not sold)",
+                positions=unverified,
+            )
         return own
 
     def flatten(self) -> None:
@@ -953,12 +1038,42 @@ class AutoTrader:
         if prior is not None:
             if now - dt.datetime.fromisoformat(prior["ts"]) < self._limits.exit_retry_after:
                 return
-            if prior.get("order_id"):
-                try:
-                    self._broker.cancel_order(prior["order_id"])
-                except Exception:
-                    logger.exception("auto_trader: stale exit cancel failed", ticker=ticker)
+            order_id = prior.get("order_id")
+            # Only an order still open needs cancelling; one we already
+            # cancelled (`exit_cancelled`, then the re-sell failed) does not.
+            if (
+                order_id
+                and order_id in self._state.open_exit_orders
+                and not self._cancel_exit(order_id, ticker)
+            ):
+                return
         self._sell(ticker, quantity)
+
+    def _cancel_exit(self, order_id: str, ticker: str) -> bool:
+        """Cancel a stale exit before re-pricing; True only if the broker confirmed.
+
+        `KiwoomBroker.cancel_order` returns False (never raises) when it cannot
+        cancel, including when the order is no longer in the unfilled list
+        (e.g. it just filled). Selling again then could sell a share that is
+        not the trader's (A-08), so a refused cancel sends nothing this tick:
+        the order's status is polled on the next tick, which resolves it if
+        gone.
+        """
+        try:
+            cancelled = self._broker.cancel_order(order_id)
+        except Exception:
+            logger.exception("auto_trader: stale exit cancel failed", ticker=ticker)
+            cancelled = False
+        if not cancelled:
+            logger.error(
+                "auto_trader: stale exit cancel refused -- no re-sell this tick",
+                order_id=order_id,
+                ticker=ticker,
+            )
+            self._last_fill_check.pop(order_id, None)
+            return False
+        self._record("exit_cancelled", order_id=order_id, ticker=ticker)
+        return True
 
     def _sell(self, ticker: str, quantity: int) -> None:
         try:

@@ -452,6 +452,8 @@ class BrokerInterface(ABC):
             OrderStatus with current fill status.
 
         Raises:
+            OrderNotFoundError: If the lookup worked but the order is not
+                there (filled and dropped, cancelled, or unknown).
             BrokerError: If unable to retrieve order status.
         """
         ...

@@ -128,6 +128,25 @@ class RegularSessionClose(BaseModel):
     close: float
 
 
+class RegularSessionDailyBar(BaseModel):
+    """One session's KRX regular-session aggregate of ``minute_bars``.
+
+    Bars with ``REGULAR_OPEN <= ts::time < REGULAR_END``: highest high, lowest low, the last
+    bar's close, summed volume and traded value. Prices are as collected (``minute_bars`` is
+    not split-adjusted). ``trade_value`` is in millions of KRW, like
+    ``AdjustedDailyBar.trade_value``. These replace the after-market-contaminated
+    high/low/close/volume of ``daily_bars_adjusted`` rows from ``AFTERMARKET_FROM``.
+    """
+
+    code: str
+    date: dt.date
+    high: float | None = None
+    low: float | None = None
+    close: float | None = None
+    volume: int | None = None
+    trade_value: int | None = Field(default=None, description="Traded value, millions of KRW")
+
+
 class StockInfo(BaseModel):
     """One row of ``stocks`` (listed-stock master)."""
 
@@ -523,6 +542,47 @@ class QuantAirflowDBClient:
         ts, close = rows[0]
         return RegularSessionClose(code=ticker.value, date=ts.date(), close=close)
 
+    def get_regular_session_daily_bars(
+        self, ticker: Ticker, *, start: dt.date, end: dt.date
+    ) -> list[RegularSessionDailyBar]:
+        """Per-session regular-session aggregates of `ticker`'s minute bars over `[start, end]`.
+
+        The same aggregation as the research gate ``scripts/eval/krx_session.py``
+        (``regular_session_bars``, validated 2026-10-12): ``REGULAR_OPEN <= ts::time <
+        REGULAR_END``, high = max, low = min, close = the last bar's, ``trade_value`` summed
+        and divided by 1e6 (minute bars hold KRW; the daily tables hold millions), plus summed
+        ``volume``. ``minute_bars.ts`` is KST wall time without a time zone, so it is compared
+        as-is (no ``AT TIME ZONE``). Sessions without regular-session minute bars (small caps
+        outside scalp-it's top-1400 universe, holidays) are absent from the result.
+
+        Returns:
+            Sessions ordered by date ascending.
+        """
+        sql = (
+            "SELECT ts::date, max(high), min(low), (array_agg(close ORDER BY ts DESC))[1], "
+            "sum(volume), sum(trade_value) / 1e6 "
+            "FROM minute_bars WHERE code = %s AND ts >= %s AND ts < %s "
+            "AND ts::time >= %s AND ts::time < %s GROUP BY ts::date ORDER BY 1 ASC"
+        )
+        rows = self._query(
+            sql,
+            (ticker.value, start, end + dt.timedelta(days=1), REGULAR_OPEN, REGULAR_END),
+        )
+        # sum() comes back as Decimal (numeric); convert explicitly rather than rely on
+        # pydantic's lax Decimal -> int coercion.
+        return [
+            RegularSessionDailyBar(
+                code=ticker.value,
+                date=r[0],
+                high=r[1],
+                low=r[2],
+                close=r[3],
+                volume=None if r[4] is None else int(r[4]),
+                trade_value=None if r[5] is None else round(float(r[5])),
+            )
+            for r in rows
+        ]
+
     # -------------------------------------------------------------------
     # stocks
     # -------------------------------------------------------------------
@@ -787,6 +847,7 @@ __all__: Sequence[str] = (
     "EarningsRow",
     "NewsJudgmentRow",
     "QuantAirflowDBClient",
+    "RegularSessionDailyBar",
     "SectorIndexRow",
     "SupplyDemandRow",
     "judged_at_to_kst",

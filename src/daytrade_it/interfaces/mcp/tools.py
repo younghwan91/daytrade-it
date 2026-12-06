@@ -863,10 +863,14 @@ _LIVE_TRADE_PRICE_BAND_PCT = Decimal("0.03")
 #: Read-only kill switch: if this file exists, execute_trade refuses every
 #: order regardless of signal/risk-gate result. Mirrors scalp-it's
 #: `data/pair_STOP`. Created/removed by a human, never by this code.
+#: The default is cwd-relative (preopen_check.sh asserts it); the news poller
+#: pins it to its checkout's absolute `data/live_STOP` (or `data/paper_STOP`
+#: with --paper) at startup, so a poller started from another cwd still sees it.
 _KILL_SWITCH_PATH = Path("data/live_STOP")
 
-#: scalp-it's OpenDART cache on this host (relative to the daytrade-it
-#: checkout, like the kill switch). execute_trade refuses a BUY while this
+#: scalp-it's OpenDART cache on this host (cwd-relative default, like the kill
+#: switch; the news poller pins it to `<checkout>/../scalp-it/data/dart.db`
+#: as an absolute path at startup). execute_trade refuses a BUY while this
 #: shows a hard-severity disclosure for the ticker, and also while it is
 #: missing or stale -- see infrastructure/external/dart_disclosure_db.py.
 _DART_DB_PATH = Path("../scalp-it/data/dart.db")

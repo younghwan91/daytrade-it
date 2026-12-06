@@ -473,3 +473,140 @@ def test_startup_db_failure_disconnects_the_broker_and_returns(
         )
     )
     assert events == ["connect", "disconnect"]
+
+
+def test_runtime_data_paths_are_anchored_to_the_repo_root() -> None:
+    """A-01: started from another cwd, relative paths missed `data/live_STOP` and
+    began with an empty ledger. Every runtime path must be absolute, under the repo."""
+    import news_signal_poller as p
+
+    repo = Path(p.__file__).resolve().parents[1]
+    assert repo == p.REPO_ROOT
+    assert p.KILL_SWITCH_PATH.is_absolute()
+    assert p.KILL_SWITCH_PATH.parts[-2:] == ("data", "live_STOP")
+    expected = {
+        "KILL_SWITCH_PATH": repo / "data" / "live_STOP",
+        "PAPER_KILL_SWITCH_PATH": repo / "data" / "paper_STOP",
+        "LEDGER_DIR": repo / "data" / "auto_trader",
+        "PAPER_LEDGER_DIR": repo / "data" / "auto_trader_paper",
+        "JUDGMENT_DIR": repo / "data" / "news_judgments",
+        "JUDGMENT_DIR_PAPER": repo / "data" / "news_judgments_paper",
+        "DETAIL_ARCHIVE_DIR": repo / "data" / "toss_detail",
+        "POLLER_LOCK_PATH": repo / "data" / "auto_trader" / "poller.lock",
+        "PAPER_POLLER_LOCK_PATH": repo / "data" / "auto_trader_paper" / "poller.lock",
+        "DART_DB_PATH": repo.parent / "scalp-it" / "data" / "dart.db",
+    }
+    for name, path in expected.items():
+        assert getattr(p, name) == path, name
+        assert getattr(p, name).is_absolute(), name
+
+
+def test_one_failing_article_does_not_drop_the_batch_or_its_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A-03: an exception from one article (e.g. a non-JSON detail body) used to escape
+    the poll loop, kill `_run_locked` and lose the batch's pending entries. It also
+    checks the order path's `tools` globals are pinned to the poller's absolute paths."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import news_signal_poller
+
+    from daytrade_it.interfaces.mcp import tools
+
+    class _Engine:
+        async def dispose(self) -> None: ...
+
+    class _Broker:
+        def __init__(self, api: object) -> None: ...
+
+        def connect(self) -> bool:
+            return True
+
+        def disconnect(self) -> None: ...
+
+    class _KrQuant:
+        def __init__(self, *a: object, **kw: object) -> None: ...
+
+        def get_stock_master(self) -> dict:
+            return {}
+
+        def get_adjusted_daily_bars(self, *a: object, **kw: object) -> list:
+            return [SimpleNamespace(date=dt.date.today() - dt.timedelta(days=1))]
+
+        def get_regular_session_close(self, *a: object, **kw: object) -> None:
+            return None
+
+        def close(self) -> None: ...
+
+    class _Clients:
+        poll_interval = 60
+
+        async def __aenter__(self) -> "_Clients":
+            return self
+
+        async def __aexit__(self, *_: object) -> None: ...
+
+        async def poll_once(self) -> list:
+            return [SimpleNamespace(id="bad"), SimpleNamespace(id="good")]
+
+    class _Trader:
+        def __init__(self, *a: object, **kw: object) -> None: ...
+
+        def manage(self) -> None: ...
+
+        def _own_holdings(self) -> list:
+            return []
+
+    processed: list[str] = []
+
+    async def fake_process_article(
+        article: SimpleNamespace, *a: object, pending: list, **kw: object
+    ) -> None:
+        if article.id == "bad":
+            raise ValueError("Expecting value: line 1 column 1 (char 0)")
+        processed.append(article.id)
+        pending.append(article.id)
+
+    entered: list[list] = []
+
+    async def fake_enter_batch(trader: object, pending: list) -> None:
+        entered.append(list(pending))
+
+    monkeypatch.setenv("GPTQ_DATABASE_URL", "postgresql://x/y")  # pragma: allowlist secret
+    monkeypatch.setenv("KIWOOM_APP_KEY", "k")
+    monkeypatch.setenv("KIWOOM_APP_SECRET", "s")
+    monkeypatch.setattr(
+        news_signal_poller, "DatabaseManager", lambda **_kw: SimpleNamespace(engine=_Engine())
+    )
+    monkeypatch.setattr(news_signal_poller, "KiwoomAPI", lambda **_kw: object())
+    monkeypatch.setattr(news_signal_poller, "KiwoomBroker", _Broker)
+    monkeypatch.setattr(news_signal_poller, "QuantAirflowDBClient", _KrQuant)
+    monkeypatch.setattr(news_signal_poller, "AnthropicClient", _Clients)
+    monkeypatch.setattr(news_signal_poller, "TossNewsClient", _Clients)
+    monkeypatch.setattr(news_signal_poller, "AutoTrader", _Trader)
+    monkeypatch.setattr(news_signal_poller, "process_article", fake_process_article)
+    monkeypatch.setattr(news_signal_poller, "enter_batch", fake_enter_batch)
+    monkeypatch.setattr(news_signal_poller, "_sweep_tick_pins", lambda: None)
+    monkeypatch.setattr(news_signal_poller, "KILL_SWITCH_PATH", tmp_path / "live_STOP")
+    monkeypatch.setattr(news_signal_poller, "JUDGMENT_DIR", tmp_path / "judgments")
+    log = _RecordingLogger()
+    monkeypatch.setattr(news_signal_poller, "logger", log)
+
+    asyncio.run(
+        news_signal_poller._run_locked(
+            once=True,
+            stop_at=dt.time(15, 20),
+            execute=True,
+            confirm_real=False,
+            exits_until=dt.time(15, 30),
+            paper=False,
+        )
+    )
+
+    assert processed == ["good"]
+    assert entered == [["good"]]
+    [failed] = [kw for _lvl, ev, kw in log.records if ev == "news_signal_poller: article failed"]
+    assert failed == {"article_id": "bad"}
+    assert tmp_path / "live_STOP" == tools._KILL_SWITCH_PATH
+    assert tools._DART_DB_PATH == news_signal_poller.DART_DB_PATH

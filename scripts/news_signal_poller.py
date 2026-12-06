@@ -103,10 +103,19 @@ from daytrade_it.shared.logging import get_logger
 
 logger = get_logger(__name__)
 
-KILL_SWITCH_PATH = Path("data/live_STOP")
+#: Every runtime path below is anchored to this checkout, not the cwd: started
+#: from another directory, cwd-relative paths missed `data/live_STOP` and began
+#: with an empty ledger. From the repo root (cron) they resolve to the same files.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = REPO_ROOT / "data"
+
+KILL_SWITCH_PATH = DATA_DIR / "live_STOP"
 #: Where `--paper` writes the consecutive-scoring-failure stop instead -- paper
 #: mode must never write the live kill file (it would block tomorrow's entries).
-PAPER_KILL_SWITCH_PATH = Path("data/paper_STOP")
+PAPER_KILL_SWITCH_PATH = DATA_DIR / "paper_STOP"
+#: scalp-it's OpenDART cache next to this checkout; pinned into `tools._DART_DB_PATH`
+#: (whose default is cwd-relative) by `_run_locked`.
+DART_DB_PATH = REPO_ROOT.parent / "scalp-it" / "data" / "dart.db"
 DEFAULT_STOP_TIME = dt.time(15, 20)  # KST -- news polling stops here
 #: With --execute, the process keeps managing exits until the closing auction
 #: ends (KRX continuous trading ends 15:20; the auction runs to 15:30).
@@ -114,19 +123,17 @@ EXITS_UNTIL = dt.time(15, 30)
 SESSION_CLOSE = dt.time(15, 20)  # signals expire here; day trades are flat by the close
 FIRST_POLL = dt.time(9, 0, 30)
 MANAGE_TICK_SECONDS = 30
-LEDGER_DIR = Path("data/auto_trader")
-PAPER_LEDGER_DIR = Path("data/auto_trader_paper")
-JUDGMENT_DIR_PAPER = Path("data/news_judgments_paper")
+LEDGER_DIR = DATA_DIR / "auto_trader"
+PAPER_LEDGER_DIR = DATA_DIR / "auto_trader_paper"
+JUDGMENT_DIR_PAPER = DATA_DIR / "news_judgments_paper"
 #: Anchored to the repo root (not the cwd) so a poller started by hand from
 #: another directory still collides with the cron daemon's lock.
-POLLER_LOCK_PATH = Path(__file__).resolve().parents[1] / "data" / "auto_trader" / "poller.lock"
+POLLER_LOCK_PATH = LEDGER_DIR / "poller.lock"
 #: `--paper` shares no state with live (own ledger/judgments, no DB writes,
 #: paper_STOP), so it takes its own lock -- a paper run never idles the live daemon.
-PAPER_POLLER_LOCK_PATH = (
-    Path(__file__).resolve().parents[1] / "data" / "auto_trader_paper" / "poller.lock"
-)
-JUDGMENT_DIR = Path("data/news_judgments")
-DETAIL_ARCHIVE_DIR = Path("data/toss_detail")
+PAPER_POLLER_LOCK_PATH = PAPER_LEDGER_DIR / "poller.lock"
+JUDGMENT_DIR = DATA_DIR / "news_judgments"
+DETAIL_ARCHIVE_DIR = DATA_DIR / "toss_detail"
 DETAIL_HTTP_HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36"
 }
@@ -720,22 +727,26 @@ async def _run_locked(
             logger.info("news_signal_poller: waiting for market open", seconds=int(wait))
             await asyncio.sleep(wait)
 
+    # The order path (execute_trade, AutoTrader) reads the kill switch and the DART
+    # cache through `tools` globals whose defaults are cwd-relative; pin both to this
+    # checkout's absolute paths so a poller started from another cwd still sees them.
+    # 종이매매는 `data/paper_STOP` 만 따른다. 기본값은 실매매 스위치
+    # `data/live_STOP` 이라, 실매매를 멈춰 두면 종이 진입까지 전부 거부됐다
+    # -- 09-17·09-18 이틀 동안 실제로 74 건이 그렇게 거부돼, 판정 기록은
+    # 쌓였는데 "무엇을 샀을 것인가"는 한 건도 안 남았다. 폴러 루프는 이미
+    # 모드별로 나뉘어 있었고(위 `stop_now`) 주문 경로만 안 따르고 있었다.
+    # 프로세스당 한 모드이고 잠금이 두 폴러를 막으므로 전역 치환이 안전하다.
+    from daytrade_it.interfaces.mcp import tools as _mcp_tools  # noqa: PLC0415
+
+    _mcp_tools._KILL_SWITCH_PATH = PAPER_KILL_SWITCH_PATH if paper else KILL_SWITCH_PATH
+    _mcp_tools._DART_DB_PATH = DART_DB_PATH
+
     trader: AutoTrader | None = None
     if execute and paper:
         # Imported here so the live poller never loads the paper engine.
         from daytrade_it.infrastructure.brokers.core_paper_broker import (  # noqa: PLC0415
             CorePaperBroker,
         )
-
-        # 종이매매는 `data/paper_STOP` 만 따른다. 기본값은 실매매 스위치
-        # `data/live_STOP` 이라, 실매매를 멈춰 두면 종이 진입까지 전부 거부됐다
-        # -- 09-17·09-18 이틀 동안 실제로 74 건이 그렇게 거부돼, 판정 기록은
-        # 쌓였는데 "무엇을 샀을 것인가"는 한 건도 안 남았다. 폴러 루프는 이미
-        # 모드별로 나뉘어 있었고(위 `stop_now`) 주문 경로만 안 따르고 있었다.
-        # 프로세스당 한 모드이고 잠금이 두 폴러를 막으므로 전역 치환이 안전하다.
-        from daytrade_it.interfaces.mcp import tools as _mcp_tools  # noqa: PLC0415
-
-        _mcp_tools._KILL_SWITCH_PATH = PAPER_KILL_SWITCH_PATH
 
         # live=True: AutoTrader places nothing when live=False. Orders go to
         # the in-process paper broker; quotes stay real (read-only).
@@ -822,22 +833,30 @@ async def _run_locked(
 
                     pending: list = []
                     for article in new_articles:
-                        await process_article(
-                            article,
-                            stocks,
-                            stale_before,
-                            expires_at,
-                            claude=claude,
-                            broker=broker,
-                            db_client=db_client,
-                            gen=gen,
-                            db=db,
-                            trader=trader,
-                            judgments=judgments,
-                            http=http,
-                            pending=pending,
-                            paper_seen=paper_seen,
-                        )
+                        # One bad article must not kill the loop: the restart would
+                        # lose this batch's pending BUYs (already persisted, so DB
+                        # dedup skips them) and could crash-loop on the same article.
+                        try:
+                            await process_article(
+                                article,
+                                stocks,
+                                stale_before,
+                                expires_at,
+                                claude=claude,
+                                broker=broker,
+                                db_client=db_client,
+                                gen=gen,
+                                db=db,
+                                trader=trader,
+                                judgments=judgments,
+                                http=http,
+                                pending=pending,
+                                paper_seen=paper_seen,
+                            )
+                        except Exception:
+                            logger.exception(
+                                "news_signal_poller: article failed", article_id=str(article.id)
+                            )
                     if trader is not None and pending:
                         await enter_batch(trader, pending)
 

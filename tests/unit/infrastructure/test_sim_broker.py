@@ -7,7 +7,7 @@ import pytest
 
 from daytrade_it.infrastructure.brokers.base import KST, MinuteBar, Order, OrderSide, OrderType
 from daytrade_it.infrastructure.brokers.sim_broker import SimBroker
-from daytrade_it.shared.errors.exceptions import BrokerError
+from daytrade_it.shared.errors.exceptions import BrokerError, OrderNotFoundError
 
 
 def _bar(hm: str, o: int, h: int, l: int, c: int, v: int = 100) -> MinuteBar:  # noqa: E741
@@ -92,7 +92,7 @@ def test_marketable_buy_fills_at_ask_and_updates_positions_and_cash() -> None:
     assert r.filled_quantity == 1 and r.filled_avg_price == Decimal(1005)
     assert [(p.ticker, p.quantity) for p in b.get_positions()] == [("000001", Decimal(1))]
     assert b.get_account().buying_power == Decimal(1_000_000 - 1005)
-    with pytest.raises(BrokerError):
+    with pytest.raises(OrderNotFoundError):  # filled: gone, like Kiwoom
         b.get_order_status(r.order_id)
 
 

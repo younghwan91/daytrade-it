@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TextIO
 
 import structlog
 from structlog.types import EventDict, Processor
@@ -108,9 +108,14 @@ def configure_logging(
     log_file: str | Path | None = None,
     max_bytes: int = 10 * 1024 * 1024,
     backup_count: int = 5,
+    stream: TextIO | None = None,
 ) -> None:
     """
     Configure the structured logging system.
+
+    Calling it again fully reconfigures: root handlers are cleared and re-added.
+    Cached structlog loggers keep working because they emit through the stdlib
+    root handlers, so swapping the handler redirects them too.
 
     Args:
         level: Log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
@@ -118,6 +123,9 @@ def configure_logging(
         log_file: Optional path for file output with rotation
         max_bytes: Maximum size of log file before rotation (default: 10MB)
         backup_count: Number of backup files to keep (default: 5)
+        stream: Console output stream. None means ``sys.stdout``, looked up at call
+            time (cron redirects stdout into ``data/*.log``). Processes whose stdout
+            carries a protocol, such as the stdio MCP server, pass ``sys.stderr``.
 
     Example:
         >>> configure_logging(level="INFO", format="json")
@@ -142,13 +150,21 @@ def configure_logging(
     )
 
     # Create formatter with appropriate renderer
-    renderer: structlog.typing.Processor
+    # JSONRenderer cannot render exc_info (True from logger.exception, or a
+    # stdlib record's tuple): format_exc_info turns it into an "exception"
+    # traceback string first. ConsoleRenderer formats exceptions itself.
+    render_chain: list[structlog.typing.Processor]
     if format == "json":
-        renderer = structlog.processors.JSONRenderer()
+        render_chain = [
+            structlog.processors.format_exc_info,
+            structlog.processors.JSONRenderer(),
+        ]
     else:
-        renderer = structlog.dev.ConsoleRenderer(
-            colors=True, exception_formatter=structlog.dev.plain_traceback
-        )
+        render_chain = [
+            structlog.dev.ConsoleRenderer(
+                colors=True, exception_formatter=structlog.dev.plain_traceback
+            ),
+        ]
 
     formatter = structlog.stdlib.ProcessorFormatter(
         foreign_pre_chain=[
@@ -160,7 +176,7 @@ def configure_logging(
         ],
         processors=[
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
-            renderer,
+            *render_chain,
         ],
     )
 
@@ -172,7 +188,7 @@ def configure_logging(
     root_logger.handlers.clear()
 
     # Add console handler
-    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler = logging.StreamHandler(sys.stdout if stream is None else stream)
     console_handler.setFormatter(formatter)
     console_handler.setLevel(log_level)
     root_logger.addHandler(console_handler)
@@ -195,6 +211,7 @@ def configure_logging(
             ],
             processors=[
                 structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+                structlog.processors.format_exc_info,
                 structlog.processors.JSONRenderer(),
             ],
         )

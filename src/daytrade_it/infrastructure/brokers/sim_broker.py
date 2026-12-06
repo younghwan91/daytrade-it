@@ -45,7 +45,7 @@ from daytrade_it.infrastructure.brokers.base import (
     Position,
     Quote,
 )
-from daytrade_it.shared.errors.exceptions import BrokerError
+from daytrade_it.shared.errors.exceptions import BrokerError, OrderNotFoundError
 
 
 class SimBroker(BrokerInterface):
@@ -302,7 +302,7 @@ class SimBroker(BrokerInterface):
         self._sync()
         o = self._open.get(order_id)
         if o is None:
-            raise BrokerError(f"Order not found: {order_id}", broker_name="sim")
+            raise OrderNotFoundError(f"Order not found: {order_id}", broker_name="sim")
         return OrderStatus(
             order_id=order_id,
             status=OrderStatusEnum.SUBMITTED,

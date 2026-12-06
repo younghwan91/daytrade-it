@@ -13,16 +13,19 @@ The DB-reachable integration test lives in
 from __future__ import annotations
 
 import datetime as dt
+from decimal import Decimal
 from unittest.mock import MagicMock
 
 import pytest
 
+from daytrade_it.domain.services.krx_session import REGULAR_END, REGULAR_OPEN
 from daytrade_it.domain.value_objects import Ticker
 from daytrade_it.infrastructure.external.quant_airflow_db_client import (
     KST,
     AdjustedDailyBar,
     NewsJudgmentRow,
     QuantAirflowDBClient,
+    RegularSessionDailyBar,
     judged_at_to_kst,
 )
 from daytrade_it.shared.config.settings import QuantAirflowDBSettings
@@ -164,6 +167,60 @@ class TestAdjustedDailyBarsMapping:
         assert "date >=" not in sql
         assert "date <=" not in sql
         assert params == ("005930",)
+
+
+class TestRegularSessionDailyBars:
+    """Regular-session minute-bar aggregates that replace contaminated daily rows."""
+
+    def test_maps_rows_and_converts_numeric_sums(self) -> None:
+        rows = [
+            (
+                dt.date(2026, 9, 16),
+                Decimal("254000"),
+                Decimal("251000"),
+                Decimal("253500"),
+                Decimal("12345678"),
+                Decimal("3120456.789"),
+            ),
+            (dt.date(2026, 9, 17), 255000.0, 252000.0, 252500.0, None, None),
+        ]
+        client, _ = _client_with_mock_cursor(rows)
+
+        bars = client.get_regular_session_daily_bars(
+            Ticker(value="005930"), start=dt.date(2026, 9, 16), end=dt.date(2026, 9, 17)
+        )
+
+        assert all(isinstance(b, RegularSessionDailyBar) for b in bars)
+        first, second = bars
+        assert (first.code, first.date) == ("005930", dt.date(2026, 9, 16))
+        assert (first.high, first.low, first.close) == (254000.0, 251000.0, 253500.0)
+        assert first.volume == 12_345_678
+        assert first.trade_value == 3_120_457  # millions of KRW, rounded
+        assert second.close == 252500.0
+        assert (second.volume, second.trade_value) == (None, None)
+
+    def test_query_is_the_regular_session_window_on_naive_kst(self) -> None:
+        client, mock_cursor = _client_with_mock_cursor([])
+
+        bars = client.get_regular_session_daily_bars(
+            Ticker(value="005930"), start=dt.date(2026, 9, 14), end=dt.date(2026, 9, 30)
+        )
+
+        assert bars == []
+        sql, params = mock_cursor.execute.call_args[0]
+        assert "FROM minute_bars" in sql
+        assert "ts::time >= %s AND ts::time < %s" in sql
+        assert "array_agg(close ORDER BY ts DESC)" in sql
+        assert "sum(trade_value) / 1e6" in sql
+        assert "time zone" not in sql.lower()
+        # end is inclusive: the upper ts bound is the next midnight.
+        assert params == (
+            "005930",
+            dt.date(2026, 9, 14),
+            dt.date(2026, 10, 1),
+            REGULAR_OPEN,
+            REGULAR_END,
+        )
 
 
 class TestSupplyDemandMapping:
