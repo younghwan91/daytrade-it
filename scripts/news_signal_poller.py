@@ -103,6 +103,7 @@ from daytrade_it.infrastructure.persistence.database import DatabaseManager
 from daytrade_it.infrastructure.persistence.models import TradingSignalModel
 from daytrade_it.infrastructure.persistence.unit_of_work import UnitOfWork
 from daytrade_it.shared.config.runtime_env import GptqDatabaseEnv, KiwoomEnv, NewsShadowEnv
+from daytrade_it.shared.jsonl import append_jsonl_line, read_jsonl
 from daytrade_it.shared.killswitch import stop_file_active
 from daytrade_it.shared.logging import get_logger
 
@@ -292,6 +293,10 @@ class JudgmentLog:
     def __init__(self, directory: Path, day: dt.date) -> None:
         """Open the day's log and load the keys already judged.
 
+        A line that cannot be read (truncated by a crash, invalid JSON, no ``key``) is
+        skipped with a warning instead of stopping the poller (#19); its pair is simply
+        judged again and logged anew.
+
         Args:
             directory: Judgment log directory.
             day: Trading day (file `<directory>/<YYYY-MM-DD>.jsonl`).
@@ -299,8 +304,8 @@ class JudgmentLog:
         self._path = directory / f"{day.isoformat()}.jsonl"
         self._keys: set[str] = set()
         if self._path.exists():
-            for line in self._path.open():
-                self._keys.add(json.loads(line)["key"])
+            for row in read_jsonl(self._path, required_keys=("key",)).rows:
+                self._keys.add(row["key"])
 
     def seen(self, key: str) -> bool:
         """Whether a pair was already logged today.
@@ -316,14 +321,17 @@ class JudgmentLog:
     def append(self, key: str, record: JudgmentRecord) -> None:
         """Append one judgment row and mark its key seen.
 
+        A truncated last line is ended first so the new row stays on its own line.
+
         Args:
             key: Pair key `<article id>|<ticker>`.
             record: Row fields after ``key`` (``judgment_schema``; serialised with
                 ``default=str``).
         """
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        with self._path.open("a") as f:
-            f.write(json.dumps({"key": key, **record}, ensure_ascii=False, default=str) + "\n")
+        append_jsonl_line(
+            self._path, json.dumps({"key": key, **record}, ensure_ascii=False, default=str)
+        )
         self._keys.add(key)
 
 

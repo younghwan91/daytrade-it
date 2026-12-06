@@ -24,6 +24,30 @@ def test_judgment_log_appends_and_dedups_across_restart(tmp_path: Path) -> None:
     assert len((tmp_path / "2026-09-14.jsonl").read_text().splitlines()) == 1
 
 
+def test_judgment_log_skips_a_broken_line_and_appends_after_a_truncated_one(
+    tmp_path: Path,
+) -> None:
+    """#19: one bad line used to raise on every restart (5 s loop until 15:30)."""
+    path = tmp_path / "2026-09-14.jsonl"
+    path.write_text(
+        '{"key": "a|005930", "v2": null}\n'
+        '{"key": "b|0006\n'  # cut mid-write
+        "[1, 2]\n"  # valid JSON, not a row
+        '{"v2": null}\n'  # no key
+        '{"key": "c|035420", "v2": null}\n'
+        '{"key": "d|0005'  # truncated last line, no newline
+    )
+    log = JudgmentLog(tmp_path, dt.date(2026, 9, 14))
+    assert log.seen("a|005930") and log.seen("c|035420")
+    assert not log.seen("b|000660")
+
+    log.append("e|051910", {"v2": {"score": 0.3}, "v4_shadow": None})
+    lines = path.read_text().splitlines()
+    assert lines[-2] == '{"key": "d|0005'  # the broken row stays alone on its line
+    assert lines[-1].startswith('{"key": "e|051910"')
+    assert JudgmentLog(tmp_path, dt.date(2026, 9, 14)).seen("e|051910")
+
+
 async def test_enter_batch_enters_by_surprise_and_survives_a_failure() -> None:
     import datetime as dt
 
