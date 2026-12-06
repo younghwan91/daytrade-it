@@ -467,11 +467,13 @@ async def process_pair(
             ticker=ticker.value,
             consecutive=_scoring_failures,
         )
-        if _scoring_failures == SCORING_FAILURE_LIMIT:
+        stop_path = KILL_SWITCH_PATH if paper_seen is None else PAPER_KILL_SWITCH_PATH
+        # `>=` 이고 파일이 없을 때만: 예전 `==` 는 프로세스당 한 번만 걸려, 사람이 정지
+        # 파일을 지운 뒤 실패가 이어져도(카운터가 이미 한도를 넘어) 다시 멈추지 않았다(A-12).
+        if _scoring_failures >= SCORING_FAILURE_LIMIT and not stop_path.exists():
             # 판정을 못 하면 뉴스 매매의 근거가 없다. 09-16 에는 크레딧이 떨어져
             # 09:07~14:58 동안 86 건이 실패했는데도 데몬이 조용히 계속 돌았고,
             # 아무도 장이 끝날 때까지 몰랐다. 신규 진입만 막고 청산은 계속 돈다.
-            stop_path = KILL_SWITCH_PATH if paper_seen is None else PAPER_KILL_SWITCH_PATH
             stop_path.parent.mkdir(parents=True, exist_ok=True)
             stop_path.write_text(
                 f"{dt.datetime.now(KST).isoformat()} 판정 연속 실패 "
