@@ -91,6 +91,7 @@ SCENARIOS: list[Scenario] = [
     scenarios.test_live_entry_is_one_share_limit_at_ask,
     scenarios.test_dry_run_places_nothing,
     scenarios.test_refusal_and_broker_error_do_not_raise,
+    scenarios.test_entry_read_failed_scenario,
     scenarios.test_stale_entry_order_is_cancelled_after_ttl,
     scenarios.test_flatten_never_sells_user_shares_of_an_unfilled_entry,
     scenarios.test_exit_retries_after_delay_and_not_every_tick,

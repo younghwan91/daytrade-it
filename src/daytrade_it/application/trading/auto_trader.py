@@ -49,7 +49,9 @@ Safety design follows scalp-it's order-safety audit
 - N-3 fills: fills are judged from account positions, never from "the order
   is no longer in the unfilled list".
 - Unknown outcome: if `execute_trade` raises unexpectedly (order may or may
-  not be live), the ticker is marked entered so it is never retried.
+  not be live), the ticker is marked entered so it is never retried. A failed
+  broker read before the order (`PreOrderReadError`: no order was sent) is
+  recorded as `entry_read_failed` instead and does not block the ticker.
 - Fills (2026-10): open entry / add-on / exit orders are polled once per
   `exit_check_every`; when the broker reports the order done with an average
   price, a `fill` row (ticker, order_id, side, quantity, avg_price, role) is
@@ -91,6 +93,7 @@ from daytrade_it.application.trading.ledger_schema import (
     BaselinePayload,
     EntryCancelledPayload,
     EntryDryRunPayload,
+    EntryReadFailedPayload,
     EntryRefusedPayload,
     EntrySubmittedPayload,
     EntryUnknownPayload,
@@ -115,7 +118,7 @@ from daytrade_it.infrastructure.brokers.base import (
     OrderType,
     now_kst,
 )
-from daytrade_it.shared.errors import OrderNotFoundError
+from daytrade_it.shared.errors import OrderNotFoundError, PreOrderReadError
 from daytrade_it.shared.killswitch import stop_file_active
 from daytrade_it.shared.logging import get_logger
 
@@ -780,8 +783,9 @@ class AutoTrader:
         Skips (logged as ``auto_trader: entry skipped``) outside the entry window, on a
         repeat ticker, at the daily or concurrent caps, on a user-held ticker, with no ask,
         over the notional cap or without deposit cash. When not live, records
-        ``entry_dry_run`` instead of ordering. Broker and ``execute_trade`` errors are
-        logged and recorded, never raised.
+        ``entry_dry_run`` instead of ordering. ``execute_trade`` outcomes are recorded, never
+        raised: ``entry_refused`` (``ValueError``), ``entry_read_failed`` (``PreOrderReadError``,
+        no order sent, ticker not blocked) or ``entry_unknown`` (any other error, ticker blocked).
 
         Args:
             signal: The entry signal.
@@ -872,6 +876,20 @@ class AutoTrader:
             # Pre-order refusals: kill switch, price band, holdings, risk gate.
             logger.warning("auto_trader: entry refused", ticker=ticker, reason=str(exc))
             self._record("entry_refused", EntryRefusedPayload(ticker=ticker, reason=str(exc)))
+            return None
+        except PreOrderReadError as exc:
+            # A broker read before `place_order` failed: no order was sent. Not marked
+            # entered (no order can be live, nothing counts toward the caps), and this
+            # signal is not retried -- its no-chase check and ask are already stale. A
+            # later signal for the ticker may enter after its own no-chase and pre-order
+            # checks.
+            logger.warning(
+                "auto_trader: entry pre-order read failed", ticker=ticker, error=str(exc)
+            )
+            self._record(
+                "entry_read_failed",
+                EntryReadFailedPayload(ticker=ticker, error=str(exc), signal_id=str(signal.id)),
+            )
             return None
         except Exception as exc:
             # Could be a broker rejection or a failure after submission --
