@@ -6,7 +6,7 @@
 - **처리됨**: A-01, A-02, A-03, A-04, A-08, A-16, A-17, A-18 (PR #12). A-05 도 같은 PR 의 `ec842c5` 로 해결됐다 —
   `get_order_status` 가 `OrderNotFoundError` 일 때만 주문을 닫고, 일시 오류는 다음 tick 에 다시 본다(`auto_trader.py:925-942`).
 - **PR #14 에서 처리 중**: A-19, B-06, B-11, B-12.
-- **진행 중 브랜치**: CI·품질 게이트 `ci/workflows-and-quality-gates`, 타입 있는 설정·스키마 `refactor/typed-configs-and-schemas`.
+- **진행 중**: CI·품질 게이트 #16 (`ci/workflows-and-quality-gates`), 타입 있는 설정·스키마 `refactor/typed-configs-and-schemas`.
 
 `R-xx` 는 파일별 심층 리뷰([`docs/code_reviews/`](docs/code_reviews/README.md))의 Medium 중 라이브·게이트 경로에 걸려 이 문서로
 올린 항목이다. 나머지 심층 리뷰 Medium 은 각 파일 문서에 남는다.
@@ -149,3 +149,20 @@ AGENTS.md 는 LLM 재판정·평가에 Batch API 와 프롬프트 캐싱을 의�
 - 브로커 동작 가설은 실서버 조회 스모크로 먼저 확인한다(실주문은 사용자 승인). 키움 토큰 revoke/logout 금지.
 - krx-quant-core 재수출 모듈의 로직은 core 에서 고친다(A-04 의 근본 원인인 core `PaperBroker` 주문번호·종이 보유 복원 포함).
 - 작업은 워크트리에서 한다. 런타임 체크아웃 `~/git/daytrade-it` 와 `~/git/daytrade-it-rlnews` 는 건드리지 않는다.
+
+## 4. 이슈
+
+우선순위가 높고 서로 독립인 작업을 이슈로 열었다. 나머지는 위 목록에 남는다.
+
+| 이슈 | 등급 | 제목 | 로드맵 절 |
+|---|---|---|---|
+| [#17](https://github.com/younghwan91/daytrade-it/issues/17) | P1 | 종이 기록이 조용히 끊기는 경로 감시: paper_STOP 프리오픈 점검·자동정지 재무장·Toss 전체 장애 경보 | P1 — 종이·라이브 경로 정확성과 전진 게이트 데이터 무결성 |
+| [#18](https://github.com/younghwan91/daytrade-it/issues/18) | P1 | Anthropic 판정 호출에 429/529/5xx·타임아웃 재시도 추가 | P1 — 종이·라이브 경로 정확성과 전진 게이트 데이터 무결성 |
+| [#19](https://github.com/younghwan91/daytrade-it/issues/19) | P1 | 장부·판정 JSONL 깨진 줄에 견디기 (AutoTrader 복원, JudgmentLog, 전진 게이트) | P1 — 종이·라이브 경로 정확성과 전진 게이트 데이터 무결성 |
+| [#20](https://github.com/younghwan91/daytrade-it/issues/20) | P1 | 전진 게이트 입력 고정: 실매매·종이 장부 합침 방지와 DB 연결 타임아웃 | P1 — 종이·라이브 경로 정확성과 전진 게이트 데이터 무결성 |
+| [#21](https://github.com/younghwan91/daytrade-it/issues/21) | P1 | 진입 경로 일시 오류 처리: 일봉 DB 오류·주문 전 브로커 읽기 오류 | P1 — 종이·라이브 경로 정확성과 전진 게이트 데이터 무결성 |
+| [#22](https://github.com/younghwan91/daytrade-it/issues/22) | P1 | 데몬 env 적재가 키움·Anthropic 키를 로그에 찍을 수 있음 | P1 — 종이·라이브 경로 정확성과 전진 게이트 데이터 무결성 |
+| [#23](https://github.com/younghwan91/daytrade-it/issues/23) | P2 | LLM 재판정·프롬프트 평가를 Batch API 로 옮기고 배치 헬퍼 추가 | P2 — 비용·성능·검증 경로 |
+| [#24](https://github.com/younghwan91/daytrade-it/issues/24) | P2 | 판정 프롬프트 캐싱이 실제로 걸리도록 v5 프롬프트 사전등록·재평가 | P2 — 비용·성능·검증 경로 |
+| [#25](https://github.com/younghwan91/daytrade-it/issues/25) | P2 | 종이 장부로 리플레이 정합 확인 가능하게: replay_parity --ledger-dir | P2 — 비용·성능·검증 경로 |
+| [#26](https://github.com/younghwan91/daytrade-it/issues/26) | P2 | 데몬·게이트 호출 줄이기: 무보유 날 잔고 조회 생략, 게이트 분봉 일괄 조회, 중복 기사 본문 생략 | P2 — 비용·성능·검증 경로 |
