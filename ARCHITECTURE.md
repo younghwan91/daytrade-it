@@ -251,7 +251,7 @@ pydantic-settings(`shared/config/settings.py`, 루트 `Settings` 가 `.env` 를 
 | `time-machine` | | `application/replay/day_replay.py` |
 | `pydantic`, `pydantic-settings`, `structlog` | | 엔티티, 설정, 로깅 |
 | `scipy`, `pyarrow`, `pandas`, `numpy` | | 평가·연구 스크립트 (`eval_news_prompts.py` 의 spearmanr, `build_hourly_dataset.py` 의 parquet) |
-| `fastapi`, `uvicorn`, `websockets`, `typer`, `redis`, `tenacity` | | 골격·레거시 (라이브 경로 아님). ML·Polygon 의존성(`xgboost`·`scikit-learn`·`mlflow`·`optuna`·`polygon-api-client`·`aiohttp`·`orjson`)은 #14 에서 뺐다 |
+| `fastapi`, `uvicorn`, `typer`, `redis`, `tenacity` | | 골격·레거시 (라이브 경로 아님). import 가 없던 `xgboost`·`scikit-learn`·`mlflow`·`optuna`·`polygon-api-client`·`aiohttp`·`orjson`·`websockets`·`hypothesis`·`testcontainers` 는 #14 에서 뺐다 |
 
 ## 7. 문서와 코드가 어긋난 곳
 
