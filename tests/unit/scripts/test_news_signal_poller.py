@@ -355,7 +355,9 @@ async def test_transient_retry_counts_toward_the_failure_stop_once_per_pair(
 
     monkeypatch.setattr(news_signal_poller, "KILL_SWITCH_PATH", tmp_path / "live_STOP")
     monkeypatch.setattr(news_signal_poller, "PAPER_KILL_SWITCH_PATH", tmp_path / "paper_STOP")
-    monkeypatch.setattr(news_signal_poller, "_pin_for_tick_collection", lambda *a, **k: None)
+    monkeypatch.setattr(
+        news_signal_poller, "_pin_for_tick_collection", lambda *_args, **_kwargs: None
+    )
     monkeypatch.setattr(news_signal_poller, "_scoring_failures", 0)
 
     neutral = {
