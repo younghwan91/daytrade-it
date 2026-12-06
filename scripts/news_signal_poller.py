@@ -64,7 +64,6 @@ import argparse
 import asyncio
 import datetime as dt
 import json
-import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -98,6 +97,7 @@ from daytrade_it.infrastructure.external.toss_news_client import (
 from daytrade_it.infrastructure.persistence.database import DatabaseManager
 from daytrade_it.infrastructure.persistence.models import TradingSignalModel
 from daytrade_it.infrastructure.persistence.unit_of_work import UnitOfWork
+from daytrade_it.shared.config.runtime_env import GptqDatabaseEnv, KiwoomEnv, NewsShadowEnv
 from daytrade_it.shared.killswitch import stop_file_active
 from daytrade_it.shared.logging import get_logger
 
@@ -258,12 +258,8 @@ def _sweep_tick_pins() -> None:
 
 #: v4 그림자 판정(본문 전체). 기본 꺼짐 -- 백테스트가 본문을 못 구해 운영과
 #: 조건이 달라지므로 쓸 수 없다고 결론이 났다. 켜면 판정 비용이 두 배가 된다.
-V4_SHADOW_ENABLED = os.environ.get("DAYTRADE_NEWS_V4_SHADOW", "").strip().lower() in {
-    "1",
-    "true",
-    "yes",
-    "on",
-}
+#: Read once at import, as before (`NewsShadowEnv` keeps the old truthy set).
+V4_SHADOW_ENABLED = NewsShadowEnv().v4_shadow
 
 #: 판정 연속 실패가 이만큼 쌓이면 신규 진입을 자동으로 멈춘다. 한 번의 일시적
 #: 오류로 하루를 날리지 않을 만큼 크고, 크레딧 소진·키 만료처럼 계속되는 고장을
@@ -774,14 +770,15 @@ async def _run_locked(
         paper: Paper orders on real quotes, with paper ledger, judgments and kill switch.
 
     Raises:
-        KeyError: If ``GPTQ_DATABASE_URL``, ``KIWOOM_APP_KEY`` or ``KIWOOM_APP_SECRET`` is
-            not set.
+        pydantic.ValidationError: If ``GPTQ_DATABASE_URL`` (checked before the database
+            manager is built), ``KIWOOM_APP_KEY`` or ``KIWOOM_APP_SECRET`` is not set.
     """
-    db = DatabaseManager(database_url=os.environ["GPTQ_DATABASE_URL"])
+    db = DatabaseManager(database_url=GptqDatabaseEnv().database_url.get_secret_value())
+    kiwoom_env = KiwoomEnv()
     api = KiwoomAPI(
-        app_key=os.environ["KIWOOM_APP_KEY"],
-        app_secret=os.environ["KIWOOM_APP_SECRET"],
-        is_mock=os.environ.get("GPTQ_KIWOOM_IS_MOCK", "true").lower() != "false",
+        app_key=kiwoom_env.app_key.get_secret_value(),
+        app_secret=kiwoom_env.app_secret.get_secret_value(),
+        is_mock=kiwoom_env.is_mock,
     )
     broker = KiwoomBroker(api=api)
     if not broker.connect():

@@ -32,13 +32,13 @@ No SDK dependency: a raw httpx call, same as scalp-it's provider.
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass, fields
 from typing import Any
 
 import httpx
 
 from daytrade_it.domain.value_objects import Sentiment, SentimentLabel
+from daytrade_it.shared.config.runtime_env import AnthropicEnv, secret_value
 from daytrade_it.shared.errors.exceptions import ExternalAPIError
 from daytrade_it.shared.logging import get_logger
 
@@ -437,7 +437,8 @@ class AnthropicClient:
         Raises:
             ExternalAPIError: If no API key is passed or set in the environment.
         """
-        key = api_key or os.environ.get("ANTHROPIC_API_KEY")
+        # Read at construction, only when no key is passed (as `os.environ.get` was).
+        key = api_key or secret_value(AnthropicEnv().api_key)
         if not key:
             raise ExternalAPIError("ANTHROPIC_API_KEY not set")
         self._api_key = key
