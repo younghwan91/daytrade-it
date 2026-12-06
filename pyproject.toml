@@ -118,6 +118,11 @@ select = [
     "UP",     # pyupgrade
     "ARG",    # flake8-unused-arguments
     "SIM",    # flake8-simplify
+    # Docstrings (Google style) and type hints on every class/function in src/
+    # and the live poller. Presence + Args completeness only; style rules
+    # (D2xx/D4xx formatting) are not enforced. ANN401 (Any) is allowed.
+    "D101", "D102", "D103", "D106", "D417", "D419",
+    "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN206",
 ]
 ignore = [
     "E501",   # line too long (handled by formatter)
@@ -129,7 +134,17 @@ ignore = [
 # 직접 안 쓰여도 시그니처에 있어야 하므로 ARG 는 이 계층에서 오탐이다.
 "src/daytrade_it/interfaces/**" = ["ARG001", "ARG002"]
 "src/daytrade_it/application/handlers/**" = ["ARG001", "ARG002"]
-"tests/**" = ["ARG001", "ARG002"]
+"tests/**" = ["ARG001", "ARG002", "D", "ANN"]
+# Research measurement scripts are tied to pre-registration commits and spikes
+# are one-offs; the docstring/type-hint gate covers src/ and the live poller.
+"scripts/eval/**" = ["D", "ANN"]
+"scripts/research/**" = ["D", "ANN"]
+"scripts/spikes/**" = ["D", "ANN"]
+"scripts/demo_cost_wall.py" = ["D", "ANN"]
+"alembic/**" = ["D", "ANN"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
 
 [tool.ruff.lint.isort]
 known-first-party = ["daytrade_it"]
