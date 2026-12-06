@@ -120,7 +120,15 @@ class DatabaseSettings(BaseSettings):
     @field_validator("url", mode="before")
     @classmethod
     def validate_postgres_url(cls, v: Any) -> Any:
-        """Ensure the URL uses asyncpg driver."""
+        """Ensure the URL uses asyncpg driver.
+
+        Args:
+            v: Raw ``url`` value.
+
+        Returns:
+            ``postgresql://`` URLs rewritten to ``postgresql+asyncpg://``;
+            anything else unchanged.
+        """
         if isinstance(v, str) and v.startswith("postgresql://"):
             return v.replace("postgresql://", "postgresql+asyncpg://", 1)
         return v
@@ -410,7 +418,17 @@ class TradingSettings(BaseSettings):
     @field_validator("window_start", "window_end", mode="before")
     @classmethod
     def parse_time(cls, v: Any) -> time:
-        """Parse time from string format HH:MM."""
+        """Parse time from string format HH:MM.
+
+        Args:
+            v: A ``time`` (passed through) or an ``"HH:MM"`` string.
+
+        Returns:
+            The parsed ``time``.
+
+        Raises:
+            ValueError: If ``v`` is not a valid ``HH:MM`` string or a ``time``.
+        """
         if isinstance(v, time):
             return v
         if isinstance(v, str):
@@ -424,7 +442,14 @@ class TradingSettings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_window(self) -> TradingSettings:
-        """Ensure trading window end is after start."""
+        """Ensure trading window end is after start.
+
+        Returns:
+            These settings unchanged.
+
+        Raises:
+            ValueError: If ``window_end`` is not after ``window_start``.
+        """
         if self.window_end <= self.window_start:
             raise ValueError("Trading window end must be after window start")
         return self
@@ -499,14 +524,31 @@ class BrokerSettings(BaseSettings):
     @field_validator("alpaca_base_url")
     @classmethod
     def validate_alpaca_url(cls, v: str) -> str:
-        """Validate Alpaca base URL format."""
+        """Validate Alpaca base URL format.
+
+        Args:
+            v: Candidate base URL.
+
+        Returns:
+            The URL without a trailing slash.
+
+        Raises:
+            ValueError: If the URL does not start with ``http://`` or ``https://``.
+        """
         if not v.startswith(("https://", "http://")):
             raise ValueError("Alpaca base URL must start with http:// or https://")
         return v.rstrip("/")
 
     @model_validator(mode="after")
     def validate_alpaca_credentials(self) -> BrokerSettings:
-        """Ensure Alpaca credentials are provided when using Alpaca broker."""
+        """Ensure Alpaca credentials are provided when using Alpaca broker.
+
+        Returns:
+            These settings unchanged.
+
+        Raises:
+            ValueError: If the broker type is ALPACA and the API or secret key is empty.
+        """
         if self.type == BrokerType.ALPACA:
             if not self.alpaca_api_key or not self.alpaca_api_key.get_secret_value():
                 raise ValueError("Alpaca API key is required when using Alpaca broker")
@@ -516,7 +558,14 @@ class BrokerSettings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_kiwoom_credentials(self) -> BrokerSettings:
-        """Ensure Kiwoom credentials are provided when using the Kiwoom broker."""
+        """Ensure Kiwoom credentials are provided when using the Kiwoom broker.
+
+        Returns:
+            These settings unchanged.
+
+        Raises:
+            ValueError: If the broker type is KIWOOM and the app key or secret is empty.
+        """
         if self.type == BrokerType.KIWOOM:
             if not self.kiwoom_app_key or not self.kiwoom_app_key.get_secret_value():
                 raise ValueError("Kiwoom app key is required when using Kiwoom broker")
@@ -626,7 +675,14 @@ class LoggingSettings(BaseSettings):
     @field_validator("file", mode="before")
     @classmethod
     def parse_path(cls, v: Any) -> Path | None:
-        """Parse path from string."""
+        """Parse path from string.
+
+        Args:
+            v: Raw ``file`` value; None, empty string, ``Path`` or path-like string.
+
+        Returns:
+            None for None/empty input, otherwise a ``Path``.
+        """
         if v is None or v == "":
             return None
         if isinstance(v, Path):
@@ -694,7 +750,14 @@ class SecuritySettings(BaseSettings):
     @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, v: Any) -> list[str]:
-        """Parse CORS origins from string or list."""
+        """Parse CORS origins from string or list.
+
+        Args:
+            v: A JSON array string, a comma-separated string, or an iterable.
+
+        Returns:
+            The origins as a list of strings.
+        """
         if isinstance(v, str):
             # Handle JSON array string
             if v.startswith("["):

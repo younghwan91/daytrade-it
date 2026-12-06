@@ -26,6 +26,14 @@ class GptQuantError(Exception):
         details: dict[str, Any] | None = None,
         correlation_id: str | None = None,
     ) -> None:
+        """Create the error and stamp it with the current UTC time.
+
+        Args:
+            message: Human-readable error message.
+            error_code: Overrides the class-level ``error_code`` when given.
+            details: Additional context; defaults to an empty dict.
+            correlation_id: Optional ID for tracing across services.
+        """
         super().__init__(message)
         self.message = message
         if error_code is not None:
@@ -35,7 +43,12 @@ class GptQuantError(Exception):
         self.correlation_id = correlation_id
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize exception to dictionary for logging/API responses."""
+        """Serialize exception to dictionary for logging/API responses.
+
+        Returns:
+            ``error_code``, ``message``, ``details``, ISO ``timestamp``,
+            ``correlation_id`` and the exception class name under ``type``.
+        """
         return {
             "error_code": self.error_code,
             "message": self.message,
@@ -56,6 +69,7 @@ class GptQuantError(Exception):
         return " ".join(parts)
 
     def __repr__(self) -> str:
+        """Return a representation with code, message, details and correlation id."""
         return (
             f"{self.__class__.__name__}("
             f"error_code={self.error_code!r}, "
@@ -82,6 +96,14 @@ class ConfigurationError(GptQuantError):
         details: dict[str, Any] | None = None,
         correlation_id: str | None = None,
     ) -> None:
+        """Create a configuration error.
+
+        Args:
+            message: Human-readable error message.
+            error_code: Overrides ``CONFIG_ERROR`` when given.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+        """
         super().__init__(
             message=message,
             error_code=error_code or self.error_code,
@@ -109,6 +131,16 @@ class ValidationError(GptQuantError):
         field: str | None = None,
         value: Any = None,
     ) -> None:
+        """Create a validation error.
+
+        Args:
+            message: Human-readable error message.
+            error_code: Overrides ``VALIDATION_ERROR`` when given.
+            details: Additional context; ``field``/``value`` are added to it.
+            correlation_id: Optional ID for tracing across services.
+            field: Name of the invalid field, stored as ``details["field"]``.
+            value: The rejected value, stored as ``details["value"]`` unless None.
+        """
         if field:
             details = details or {}
             details["field"] = field
@@ -140,6 +172,14 @@ class DomainError(GptQuantError):
         details: dict[str, Any] | None = None,
         correlation_id: str | None = None,
     ) -> None:
+        """Create a domain error.
+
+        Args:
+            message: Human-readable error message.
+            error_code: Overrides the class-level code when given.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+        """
         super().__init__(
             message=message,
             error_code=error_code or self.error_code,
@@ -161,6 +201,15 @@ class InsufficientFundsError(DomainError):
         details: dict[str, Any] | None = None,
         correlation_id: str | None = None,
     ) -> None:
+        """Create an insufficient-funds error.
+
+        Args:
+            message: Human-readable error message.
+            required_amount: Amount the operation needed, added to ``details``.
+            available_amount: Amount available, added to ``details``.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+        """
         details = details or {}
         if required_amount is not None:
             details["required_amount"] = required_amount
@@ -187,6 +236,15 @@ class InvalidSignalError(DomainError):
         details: dict[str, Any] | None = None,
         correlation_id: str | None = None,
     ) -> None:
+        """Create an invalid-signal error.
+
+        Args:
+            message: Human-readable error message.
+            signal_type: Kind of signal, added to ``details`` when given.
+            symbol: Ticker the signal was for, added to ``details`` when given.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+        """
         details = details or {}
         if signal_type:
             details["signal_type"] = signal_type
@@ -214,6 +272,16 @@ class RiskLimitExceededError(DomainError):
         details: dict[str, Any] | None = None,
         correlation_id: str | None = None,
     ) -> None:
+        """Create a risk-limit error.
+
+        Args:
+            message: Human-readable error message.
+            limit_type: Which limit was hit, added to ``details`` when given.
+            current_value: Observed value, added to ``details`` when given.
+            limit_value: Configured limit, added to ``details`` when given.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+        """
         details = details or {}
         if limit_type:
             details["limit_type"] = limit_type
@@ -247,6 +315,16 @@ class InfrastructureError(GptQuantError):
         correlation_id: str | None = None,
         cause: Exception | None = None,
     ) -> None:
+        """Create an infrastructure error.
+
+        Args:
+            message: Human-readable error message.
+            error_code: Overrides the class-level code when given.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+            cause: Underlying exception; its text and type go into ``details``
+                and it is set as ``__cause__``.
+        """
         if cause:
             details = details or {}
             details["cause"] = str(cause)
@@ -274,6 +352,16 @@ class DatabaseError(InfrastructureError):
         cause: Exception | None = None,
         query: str | None = None,
     ) -> None:
+        """Create a database error.
+
+        Args:
+            message: Human-readable error message.
+            error_code: Overrides ``DATABASE_ERROR`` when given.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+            cause: Underlying driver exception.
+            query: Failing SQL; its first 200 characters go into ``details``.
+        """
         details = details or {}
         if query:
             details["query"] = query[:200]  # Truncate for safety
@@ -300,6 +388,16 @@ class CacheError(InfrastructureError):
         cause: Exception | None = None,
         key: str | None = None,
     ) -> None:
+        """Create a cache error.
+
+        Args:
+            message: Human-readable error message.
+            error_code: Overrides ``CACHE_ERROR`` when given.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+            cause: Underlying cache-client exception.
+            key: Cache key involved, added to ``details`` when given.
+        """
         details = details or {}
         if key:
             details["key"] = key
@@ -331,6 +429,16 @@ class ExternalAPIError(GptQuantError):
         status_code: int | None = None,
         response_body: str | None = None,
     ) -> None:
+        """Create an external-API error.
+
+        Args:
+            message: Human-readable error message.
+            error_code: Overrides the class-level code when given.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+            status_code: HTTP status code, added to ``details`` when given.
+            response_body: Response body; its first 500 characters go into ``details``.
+        """
         details = details or {}
         if status_code is not None:
             details["status_code"] = status_code
@@ -359,6 +467,17 @@ class PolygonAPIError(ExternalAPIError):
         response_body: str | None = None,
         endpoint: str | None = None,
     ) -> None:
+        """Create a Polygon API error.
+
+        Args:
+            message: Human-readable error message.
+            error_code: Overrides ``POLYGON_API_ERROR`` when given.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+            status_code: HTTP status code.
+            response_body: Response body (truncated to 500 characters).
+            endpoint: Endpoint called, added to ``details`` when given.
+        """
         details = details or {}
         if endpoint:
             details["endpoint"] = endpoint
@@ -387,6 +506,17 @@ class OpenAIAPIError(ExternalAPIError):
         response_body: str | None = None,
         model: str | None = None,
     ) -> None:
+        """Create an OpenAI API error.
+
+        Args:
+            message: Human-readable error message.
+            error_code: Overrides ``OPENAI_API_ERROR`` when given.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+            status_code: HTTP status code.
+            response_body: Response body (truncated to 500 characters).
+            model: Model name requested, added to ``details`` when given.
+        """
         details = details or {}
         if model:
             details["model"] = model
@@ -415,6 +545,17 @@ class TiingoAPIError(ExternalAPIError):
         response_body: str | None = None,
         endpoint: str | None = None,
     ) -> None:
+        """Create a Tiingo API error.
+
+        Args:
+            message: Human-readable error message.
+            error_code: Overrides ``TIINGO_API_ERROR`` when given.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+            status_code: HTTP status code.
+            response_body: Response body (truncated to 500 characters).
+            endpoint: Endpoint called, added to ``details`` when given.
+        """
         details = details or {}
         if endpoint:
             details["endpoint"] = endpoint
@@ -442,6 +583,16 @@ class TossNewsAPIError(ExternalAPIError):
         status_code: int | None = None,
         response_body: str | None = None,
     ) -> None:
+        """Create a Toss news API error.
+
+        Args:
+            message: Human-readable error message.
+            error_code: Overrides ``TOSS_NEWS_API_ERROR`` when given.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+            status_code: HTTP status code.
+            response_body: Response body (truncated to 500 characters).
+        """
         super().__init__(
             message=message,
             error_code=error_code or self.error_code,
@@ -466,6 +617,16 @@ class DartAPIError(ExternalAPIError):
         status_code: int | None = None,
         response_body: str | None = None,
     ) -> None:
+        """Create a DART OpenAPI error.
+
+        Args:
+            message: Human-readable error message.
+            error_code: Overrides ``DART_API_ERROR`` when given.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+            status_code: HTTP status code.
+            response_body: Response body (truncated to 500 characters).
+        """
         super().__init__(
             message=message,
             error_code=error_code or self.error_code,
@@ -494,6 +655,15 @@ class BrokerError(GptQuantError):
         correlation_id: str | None = None,
         broker_name: str | None = None,
     ) -> None:
+        """Create a broker error.
+
+        Args:
+            message: Human-readable error message.
+            error_code: Overrides the class-level code when given.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+            broker_name: Broker involved, added to ``details`` when given.
+        """
         details = details or {}
         if broker_name:
             details["broker_name"] = broker_name
@@ -520,6 +690,17 @@ class OrderRejectedError(BrokerError):
         rejection_reason: str | None = None,
         symbol: str | None = None,
     ) -> None:
+        """Create an order-rejected error.
+
+        Args:
+            message: Human-readable error message.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+            broker_name: Broker that rejected the order.
+            order_id: Broker order ID, added to ``details`` when given.
+            rejection_reason: Broker's reason, added to ``details`` when given.
+            symbol: Ticker of the order, added to ``details`` when given.
+        """
         details = details or {}
         if order_id:
             details["order_id"] = order_id
@@ -580,6 +761,16 @@ class InsufficientMarginError(BrokerError):
         required_margin: float | None = None,
         available_margin: float | None = None,
     ) -> None:
+        """Create an insufficient-margin error.
+
+        Args:
+            message: Human-readable error message.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+            broker_name: Broker that reported the shortfall.
+            required_margin: Margin the order needed, added to ``details``.
+            available_margin: Margin available, added to ``details``.
+        """
         details = details or {}
         if required_margin is not None:
             details["required_margin"] = required_margin

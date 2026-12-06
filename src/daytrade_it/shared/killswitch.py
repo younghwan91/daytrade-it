@@ -27,6 +27,13 @@ _KST = ZoneInfo("Asia/Seoul")
 
 
 def stop_file_active(stop_file: str | Path) -> bool:
-    """``stop_file`` 이 지금 존재하면 True(수동 정지). 비고정 -- 지우면 바로 False."""
+    """``stop_file`` 이 지금 존재하면 True(수동 정지). 비고정 -- 지우면 바로 False.
+
+    Args:
+        stop_file: Path of the stop file to check, read at call time.
+
+    Returns:
+        True while the stop file exists (new orders must be refused), else False.
+    """
     switch = KillSwitch(KillSwitchConfig(stop_file=stop_file, sticky_stop_file=False))
     return switch.check(datetime.now(_KST).date()) is not None
