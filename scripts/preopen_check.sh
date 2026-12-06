@@ -70,6 +70,10 @@ if [ -f data/live_STOP ]; then
 else
     ok "킬스위치 없음(data/live_STOP)"
 fi
+# 종이 데몬은 data/paper_STOP 만 따른다. 판정 연속 실패 자동 정지가 이 파일을 쓰면 다음 날에도
+# 남아 종이 기록이 조용히 끊겼다(#17) -- 종이매매면 있는 것만으로 FAIL 이다. 지우지 않는다.
+. scripts/shlib/paper_stop_check.sh
+paper_stop_check "$DAEMON_RUN_LINE" data/paper_STOP
 
 # ─────────────────────────────────────────────── 2. 실행 환경(venv·의존성)
 sec "2) 실행 환경"
