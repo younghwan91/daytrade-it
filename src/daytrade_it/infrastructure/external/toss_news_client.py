@@ -242,8 +242,18 @@ async def fetch_article_detail(client: httpx.AsyncClient, url: str) -> dict | No
         return None
     if not resp.is_success:
         return None
-    detail = ((resp.json() or {}).get("result") or {}).get("kr")
-    return {"news_id": news_id, **detail} if detail else None
+    # A 200 can still carry an HTML/WAF page: JSONDecodeError is a ValueError, and
+    # letting it escape killed the poller's whole batch (and its pending entries).
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        logger.warning("Toss news detail is not JSON", news_id=news_id, error=str(exc))
+        return None
+    result = payload.get("result") if isinstance(payload, dict) else None
+    detail = result.get("kr") if isinstance(result, dict) else None
+    if not isinstance(detail, dict) or not detail:
+        return None
+    return {"news_id": news_id, **detail}
 
 
 def extract_full_body(detail: dict, max_chars: int = 3000) -> str:

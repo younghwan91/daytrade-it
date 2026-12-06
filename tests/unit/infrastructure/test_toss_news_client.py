@@ -309,3 +309,35 @@ class TestFetchArticleDetail:
 
         async with self._client(handler) as client:
             assert await fetch_article_detail(client, self.URL) is None
+
+    async def test_non_json_200_body_returns_none(self) -> None:
+        """A WAF/HTML page served with 200 must not raise (JSONDecodeError killed the
+        poller's batch, audit A-03)."""
+        import httpx
+
+        from daytrade_it.infrastructure.external.toss_news_client import fetch_article_detail
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, html="<html><body>Access denied</body></html>")
+
+        async with self._client(handler) as client:
+            assert await fetch_article_detail(client, self.URL) is None
+
+    async def test_json_without_result_kr_returns_none(self) -> None:
+        import httpx
+
+        from daytrade_it.infrastructure.external.toss_news_client import fetch_article_detail
+
+        responses = iter(
+            [
+                httpx.Response(200, json={"result": {"en": {"title": "t"}}}),
+                httpx.Response(200, json={"result": {"kr": {}}}),
+                httpx.Response(200, json={"result": {"kr": "not a dict"}}),
+                httpx.Response(200, json={"result": "x"}),
+                httpx.Response(200, json=["not", "a", "dict"]),
+            ]
+        )
+
+        async with self._client(lambda _req: next(responses)) as client:
+            for _ in range(5):
+                assert await fetch_article_detail(client, self.URL) is None
