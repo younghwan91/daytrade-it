@@ -1,0 +1,10 @@
+{
+ "amends": "2026-10-13-no-chase-regular-close-amend2.json 의 verdict_rule 과 --ledgers 출력 위치. amend1 의 구간·7개 조건·비용 36.7bp·G7·--n-trials 200, amend2 의 입력 디렉터리·겹친 날짜 규칙·unreadable_lines 시 promote 보류는 그대로다.",
+ "at": "2026-12-07T12:00:00+09:00",
+ "kind": "판정 입력 규칙 보완(PR #32 리뷰) — 결과 전 고정. 어떤 보고서로 판정하는지, 장부를 손으로 고친 뒤의 보고서를 어떻게 다루는지를 정한다.",
+ "bug": "(1) amend2 구현은 --ledgers live|paper 실행도 공식 출력 data/eval/forward_gate/latest.* 와 regular_close/latest.* 를 덮어썼다. 손으로 --ledgers paper 를 돌리면 실매매 3일이 빠진 부분집합 결과가 재개 조건 파일의 promote 로 남는다. (2) amend2 verdict_rule 의 '깨진 줄을 고치거나 원인을 기록한 새 amend 파일 없이 ... 승격하지 않는다' 는 줄을 지우거나 손으로 고치면 unreadable_lines 가 비고 promote 가 되살아나는 길로 읽힌다. 잘린 entry_submitted 줄을 지우면 그 거래가 기록에서 조용히 빠진다. (3) amend2 의 '판정은 새 보고서 그대로 읽는다' 는 전체 구간(--since 2026-09-14) 보고서로도 판정할 수 있다고 읽힌다.",
+ "rule_after": "(a) 공식 출력은 --ledgers both(기본, 크론) 실행만 쓴다: data/eval/forward_gate/latest.*·<날짜>.md 와 regular_close/latest.*·<날짜>.md. --ledgers live|paper 실행은 data/eval/forward_gate/<live|paper>/ 와 regular_close/<live|paper>/ 아래에만 쓰고 공식 경로를 건드리지 않는다. (b) 장부·판정 파일(data/auto_trader/, data/auto_trader_paper/, data/news_judgments/, data/news_judgments_paper/)을 고치는 것(줄 삭제·수정·되살리기·파일 교체)은 다음 게이트 판정 전에 새 amend 파일이 있어야 한다. 그 파일에는 파일 경로, 줄 번호, 바이트 그대로의 수정 전·후 내용, 수정 내용을 뒷받침하는 브로커 체결 기록(실매매: 키움 체결·주문 내역 조회 결과, 종이: 그날 데몬 로그의 주문·체결 행)을 적는다. 그런 amend 없이 고친 파일을 입력으로 쓴 보고서는 promote=true 여도 재개 판단에 쓰지 않는다. 이전 보고서에 있던 unreadable_lines 항목이 amend 없이 사라졌으면 고친 것으로 본다.",
+ "verdict_rule": "승격 판단은 --ledgers both 의 정규장 기준 구간 보고서(data/eval/forward_gate/regular_close/latest.*)로만 한다 — amend1 그대로. 그 구간이 G7(≥10일·≥30거래)을 채우기 전에는 promote=true 가 나와도 판단하지 않는다. 전체 구간 보고서(latest.*, --since 2026-09-14)와 --ledgers live|paper 보고서는 기록용이며 판정에 쓰지 않는다. unreadable_lines 가 비어 있지 않으면 promote=false(amend2). 실매매 재개 조건(promote=true + 사용자 명시 승인)은 바뀌지 않는다.",
+ "invalid_run_seen": "보지 않았다 — amend2·amend3 변경 뒤의 게이트 출력은 실행된 적이 없고(이 브랜치는 머지 전이다), --ledgers live|paper 도 돌린 적이 없다. data/ 는 읽지 않았다.",
+ "guard": "tests/unit/scripts/test_forward_gate_inputs.py (both 만 공식 경로에 쓰고 live|paper 는 하위 디렉터리에 쓴다)"
+}

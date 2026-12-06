@@ -107,3 +107,7 @@
   09-14~10-12 는 애프터마켓 포함 일봉 종가였다. 전진 게이트는 기존 구간(09-14~, `latest.md`)을 그대로 두고
   새 구간(10-13~, `regular_close/latest.md`)을 따로 센다 — 현재 규칙의 판정은 새 구간으로
   ([frozen/2026-10-13-no-chase-regular-close-amend1.json](frozen/2026-10-13-no-chase-regular-close-amend1.json)).
+- 2026-12-07 부터 전진 게이트 입력은 `data/auto_trader`·`auto_trader_paper`(+ 같은 종류의 판정 디렉터리)만 읽는다
+  (`--ledgers both|live|paper`, 기본 both, 같은 날짜는 실매매 장부). 읽을 수 없는 JSONL 줄은 건너뛰고
+  `unreadable_lines` 에 남기며 하나라도 있으면 promote 를 내린다
+  ([frozen/2026-10-13-no-chase-regular-close-amend2.json](frozen/2026-10-13-no-chase-regular-close-amend2.json), #19·#20).
