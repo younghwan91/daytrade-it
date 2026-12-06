@@ -51,7 +51,7 @@ def _write(path: Path, rows: list[dict], *, bad_after: int | None = None) -> Non
     if bad_after is not None:
         lines.insert(bad_after, '{"ts": "2026-10-13T09:06:00+09:00", "event": "fi\n')
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(lines))
+    path.write_text("".join(lines), encoding="utf-8")
 
 
 def _ledger(data: Path, dirname: str, day: dt.date, exit_limit: str = "1010") -> None:
@@ -95,8 +95,8 @@ def test_selection_picks_only_the_requested_kind_and_ignores_unknown_dirs(
     _ledger(tmp_path, "auto_trader_paper", D3)
     _ledger(tmp_path, "auto_trader_backup", D1)  # a copy: never read
     _ledger(tmp_path, "auto_trader_exp", D2)
-    (tmp_path / "auto_trader_paper" / "notes.jsonl").write_text("not a ledger\n")
-    (tmp_path / "auto_trader_paper" / "poller.lock").write_text("")
+    (tmp_path / "auto_trader_paper" / "notes.jsonl").write_text("not a ledger\n", encoding="utf-8")
+    (tmp_path / "auto_trader_paper" / "poller.lock").write_text("", encoding="utf-8")
 
     files, overlap = select_ledgers(tmp_path, LEDGER_CHOICES["paper"], D1)
     assert _kinds(files) == [(D2, "paper"), (D3, "paper")]
@@ -194,7 +194,7 @@ def test_report_names_the_inputs_overlap_and_unreadable_lines(tmp_path: Path) ->
     assert "ledgers: both" in md
     assert "same date in both ledgers (live used, paper dropped): 2026-10-13" in md
     assert "auto_trader/2026-10-13.jsonl lines [2]" in md
-    saved = json.loads((tmp_path / "out" / "latest.json").read_text())
+    saved = json.loads((tmp_path / "out" / "latest.json").read_text(encoding="utf-8"))
     assert saved["unreadable_lines"] == {"auto_trader/2026-10-13.jsonl": [2]}
 
 

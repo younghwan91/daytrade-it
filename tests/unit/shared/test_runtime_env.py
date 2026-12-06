@@ -248,7 +248,7 @@ def test_openai_key_matches_the_old_or_chain(
 
 def test_dotenv_files_are_never_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     lines = ["ANTHROPIC_API_KEY=dotenv", "DAYTRADE_NEWS_V4_SHADOW=1"]  # pragma: allowlist secret
-    (tmp_path / ".env").write_text("\n".join(lines) + "\n")
+    (tmp_path / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     assert AnthropicEnv().api_key is None
     assert NewsShadowEnv().v4_shadow is False

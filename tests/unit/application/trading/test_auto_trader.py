@@ -179,7 +179,7 @@ def _trader(
 
 def _rows(tmp_path: Path) -> list[dict]:
     path = tmp_path / "ledger" / "2026-09-14.jsonl"
-    return [json.loads(line) for line in path.open()] if path.exists() else []
+    return [json.loads(line) for line in path.open(encoding="utf-8")] if path.exists() else []
 
 
 def _events(tmp_path: Path) -> list[str]:
@@ -386,8 +386,8 @@ async def test_damaged_ledger_restores_around_the_bad_line_and_buys_nothing_new(
     await _trader(tmp_path, broker, clock).enter(_signal("005930"))
     broker.fill("0000001", "005930")
     path = tmp_path / "ledger" / "2026-09-14.jsonl"
-    baseline_row, entry_row = path.read_text().splitlines(keepends=True)
-    path.write_text(baseline_row + bad_line + entry_row)
+    baseline_row, entry_row = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    path.write_text(baseline_row + bad_line + entry_row, encoding="utf-8")
 
     restarted = _trader(tmp_path, broker, clock)
     await restarted.enter(_signal("035420"))
@@ -416,7 +416,7 @@ async def test_restart_after_truncated_last_line_appends_readable_rows(tmp_path:
     await _trader(tmp_path, broker, clock).enter(_signal("005930"))
     broker.fill("0000001", "005930")
     path = tmp_path / "ledger" / "2026-09-14.jsonl"
-    with path.open("a") as f:
+    with path.open("a", encoding="utf-8") as f:
         f.write('{"ts": "2026-09-14T10:01:00+09:00", "event": "ent')  # no newline
 
     restarted = _trader(tmp_path, broker, clock)
@@ -444,8 +444,10 @@ async def test_lost_entry_that_fills_later_is_reported_never_traded(
     broker, clock = FakeBroker(positions_exclusive=exclusive), Clock("10:00")
     await _trader(tmp_path, broker, clock).enter(_signal("005930"))
     path = tmp_path / "ledger" / "2026-09-14.jsonl"
-    baseline_row, _entry_row = path.read_text().splitlines(keepends=True)
-    path.write_text(baseline_row + '{"ts": "2026-09-14T10:00:00+09:00", "event": "entry_s\n')
+    baseline_row, _entry_row = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    path.write_text(
+        baseline_row + '{"ts": "2026-09-14T10:00:00+09:00", "event": "entry_s\n', encoding="utf-8"
+    )
     broker.fill("0000001", "005930")  # the order the ledger lost fills later
 
     restarted = _trader(tmp_path, broker, clock)
@@ -477,7 +479,7 @@ async def test_exit_is_not_blocked_by_kill_switch(
     broker.fill("0000001", "005930")
 
     kill = tmp_path / "live_STOP"
-    kill.write_text("stop")
+    kill.write_text("stop", encoding="utf-8")
     monkeypatch.setattr(tools, "_KILL_SWITCH_PATH", kill)
     clock.now = clock.now.replace(hour=15, minute=10)
     trader.manage()
@@ -860,7 +862,7 @@ async def test_cancel_raising_sends_no_second_sell(tmp_path: Path) -> None:
 def _write_ledger(tmp_path: Path, rows: list[dict]) -> None:
     path = tmp_path / "ledger" / "2026-09-14.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps({"live": True, **r}) + "\n" for r in rows))
+    path.write_text("".join(json.dumps({"live": True, **r}) + "\n" for r in rows), encoding="utf-8")
 
 
 def _ledger_ts(hhmm: str) -> str:

@@ -167,7 +167,7 @@ def test_dump_creates_parent_directories(tmp_path: Path) -> None:
     path = tmp_path / "a" / "b" / "f.json"
     dump_prev_closes(path, _frozen())
     assert path.exists()
-    assert json.loads(path.read_text())["day"] == DAY.isoformat()
+    assert json.loads(path.read_text(encoding="utf-8"))["day"] == DAY.isoformat()
 
 
 def test_load_minimal_file_defaults_optional_fields(tmp_path: Path) -> None:
@@ -184,7 +184,7 @@ def test_load_minimal_file_defaults_optional_fields(tmp_path: Path) -> None:
             },
         },
     }
-    path.write_text(json.dumps(row))
+    path.write_text(json.dumps(row), encoding="utf-8")
     f = load_prev_closes(path)
     assert f.closes == {CODE: (Decimal("100"), PREV), "000660": (Decimal("50"), PREV)}
     assert f.krx == {"000660": (Decimal("49"), PREV)}
@@ -193,7 +193,7 @@ def test_load_minimal_file_defaults_optional_fields(tmp_path: Path) -> None:
 
 def test_load_malformed_json_raises(tmp_path: Path) -> None:
     path = tmp_path / "bad.json"
-    path.write_text("{not json")
+    path.write_text("{not json", encoding="utf-8")
     with pytest.raises(json.JSONDecodeError):
         load_prev_closes(path)
 
@@ -205,6 +205,6 @@ def test_load_missing_file_raises(tmp_path: Path) -> None:
 
 def test_load_file_missing_required_key_raises(tmp_path: Path) -> None:
     path = tmp_path / "f.json"
-    path.write_text(json.dumps({"day": DAY.isoformat()}))
+    path.write_text(json.dumps({"day": DAY.isoformat()}), encoding="utf-8")
     with pytest.raises(KeyError):
         load_prev_closes(path)

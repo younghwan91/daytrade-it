@@ -197,7 +197,7 @@ async def test_backtest_tool_relays_real_handler_metrics_not_placeholder(
     runs_file = (
         Path(os.environ["KQC_RUNS_ROOT"]) / "research" / "runs" / "mcp-backtest-composite"
     ) / "RUNS.jsonl"
-    start_row, end_row = (json.loads(x) for x in runs_file.read_text().splitlines())
+    start_row, end_row = (json.loads(x) for x in runs_file.read_text(encoding="utf-8").splitlines())
     assert start_row["config"]["tickers"] == ["005930"] and len(start_row["git_sha"]) == 40
     assert end_row["status"] == "ok"
     assert end_row["result"]["sharpe_ratio"] == float(expected_metrics.sharpe_ratio)
@@ -479,7 +479,7 @@ async def test_execute_trade_refuses_when_kill_switch_active(tmp_path, monkeypat
     from daytrade_it.interfaces.mcp import tools as tools_module
 
     kill_switch = tmp_path / "live_STOP"
-    kill_switch.write_text("stop")
+    kill_switch.write_text("stop", encoding="utf-8")
     monkeypatch.setattr(tools_module, "_KILL_SWITCH_PATH", kill_switch)
 
     account = BrokerAccount(

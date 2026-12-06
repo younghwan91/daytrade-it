@@ -86,7 +86,7 @@ def _dsn() -> str:
     dsn = os.environ.get("KR_QUANT_DB")
     if not dsn:
         env = ROOT.parent / "quant-airflow" / ".env"
-        for line in env.read_text().splitlines():
+        for line in env.read_text(encoding="utf-8").splitlines():
             if line.startswith("KR_QUANT_DB="):
                 dsn = line.split("=", 1)[1].strip().strip("\"'")
     if not dsn:
@@ -326,9 +326,11 @@ def write_report(rep: dict, out: Path, label: str = "") -> str:
         )
     md = "\n".join(lines)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "latest.json").write_text(json.dumps(rep, indent=1, ensure_ascii=False, default=str))
-    (out / "latest.md").write_text(md + "\n")
-    (out / f"{dt.date.today().isoformat()}.md").write_text(md + "\n")
+    (out / "latest.json").write_text(
+        json.dumps(rep, indent=1, ensure_ascii=False, default=str), encoding="utf-8"
+    )
+    (out / "latest.md").write_text(md + "\n", encoding="utf-8")
+    (out / f"{dt.date.today().isoformat()}.md").write_text(md + "\n", encoding="utf-8")
     return md
 
 

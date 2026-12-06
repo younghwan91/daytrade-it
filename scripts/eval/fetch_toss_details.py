@@ -65,13 +65,18 @@ async def fetch_all(urls: dict[str, str], article_ids: list[str]) -> None:
                 missing += 1
                 print(f"empty result for {news_id}: {resp.text[:120]}")
             else:
-                path.write_text(json.dumps({"news_id": news_id, **payload}, ensure_ascii=False))
+                path.write_text(
+                    json.dumps({"news_id": news_id, **payload}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
                 ok += 1
     print(f"articles={len(article_ids)} cached={ok} not_found={missing} failed={failed}")
 
 
 def main() -> None:
-    article_ids = sorted({json.loads(line)["article_id"] for line in EVAL_SET.open()})
+    article_ids = sorted(
+        {json.loads(line)["article_id"] for line in EVAL_SET.open(encoding="utf-8")}
+    )
 
     conn = psycopg2.connect(
         host=os.environ["GPTQ_QUANT_AIRFLOW_DB_HOST"],

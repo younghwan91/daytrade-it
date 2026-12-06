@@ -311,7 +311,8 @@ def run(args) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     tr.to_csv(out / f"trades_stage{args.stage}.csv", index=False)
     (out / f"result_stage{args.stage}.json").write_text(
-        json.dumps(res, ensure_ascii=False, indent=1, default=str)
+        json.dumps(res, ensure_ascii=False, indent=1, default=str),
+        encoding="utf-8",
     )
     return res
 

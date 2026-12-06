@@ -98,7 +98,7 @@ def test_stale_file_is_unavailable(tmp_path: Path) -> None:
 
 def test_unreadable_file_is_unavailable(tmp_path: Path) -> None:
     path = tmp_path / "dart.db"
-    path.write_text("not a sqlite file")
+    path.write_text("not a sqlite file", encoding="utf-8")
     now = time.time()
     os.utime(path, (now, now))
     db = DartDisclosureDB(path, clock=lambda: dt.datetime.fromtimestamp(now, KST))

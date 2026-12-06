@@ -21,7 +21,7 @@ def test_judgment_log_appends_and_dedups_across_restart(tmp_path: Path) -> None:
     restarted = JudgmentLog(tmp_path, day)
     assert restarted.seen("a|005930")
     assert not restarted.seen("a|000660")
-    assert len((tmp_path / "2026-09-14.jsonl").read_text().splitlines()) == 1
+    assert len((tmp_path / "2026-09-14.jsonl").read_text(encoding="utf-8").splitlines()) == 1
 
 
 def test_judgment_log_skips_a_broken_line_and_appends_after_a_truncated_one(
@@ -35,14 +35,15 @@ def test_judgment_log_skips_a_broken_line_and_appends_after_a_truncated_one(
         "[1, 2]\n"  # valid JSON, not a row
         '{"v2": null}\n'  # no key
         '{"key": "c|035420", "v2": null}\n'
-        '{"key": "d|0005'  # truncated last line, no newline
+        '{"key": "d|0005',  # truncated last line, no newline
+        encoding="utf-8",
     )
     log = JudgmentLog(tmp_path, dt.date(2026, 9, 14))
     assert log.seen("a|005930") and log.seen("c|035420")
     assert not log.seen("b|000660")
 
     log.append("e|051910", {"v2": {"score": 0.3}, "v4_shadow": None})
-    lines = path.read_text().splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
     assert lines[-2] == '{"key": "d|0005'  # the broken row stays alone on its line
     assert lines[-1].startswith('{"key": "e|051910"')
     assert JudgmentLog(tmp_path, dt.date(2026, 9, 14)).seen("e|051910")
