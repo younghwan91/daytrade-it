@@ -64,7 +64,6 @@ import argparse
 import asyncio
 import datetime as dt
 import json
-import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -76,6 +75,11 @@ from kiwoom_client import KiwoomAPI
 from krx_quant_core.execution.oms import AlreadyRunning, InstanceLock
 from sqlalchemy import select
 
+from daytrade_it.application.news.judgment_schema import (
+    JudgedRow,
+    JudgmentRecord,
+    PrefilterSkippedRow,
+)
 from daytrade_it.application.news.mention_prefilter import skip_reason
 from daytrade_it.application.signals.entry_filter import REGULAR_CLOSE_FROM
 from daytrade_it.application.signals.news_entry import build_entry_candidate
@@ -98,6 +102,7 @@ from daytrade_it.infrastructure.external.toss_news_client import (
 from daytrade_it.infrastructure.persistence.database import DatabaseManager
 from daytrade_it.infrastructure.persistence.models import TradingSignalModel
 from daytrade_it.infrastructure.persistence.unit_of_work import UnitOfWork
+from daytrade_it.shared.config.runtime_env import GptqDatabaseEnv, KiwoomEnv, NewsShadowEnv
 from daytrade_it.shared.killswitch import stop_file_active
 from daytrade_it.shared.logging import get_logger
 
@@ -137,6 +142,13 @@ DETAIL_ARCHIVE_DIR = DATA_DIR / "toss_detail"
 DETAIL_HTTP_HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36"
 }
+#: Timeout of the Toss article-detail client, seconds.
+DETAIL_HTTP_TIMEOUT_S = 15
+#: Liquid ticker (Samsung Electronics) whose bars stand in for "the market traded that day"
+#: at startup: the previous trading day and the prior session's regular minute bars.
+SESSION_PROBE_CODE = "005930"
+#: Calendar days searched back for that previous session (covers long holidays).
+PRIOR_SESSION_LOOKBACK_DAYS = 14
 
 
 def kill_switch_active() -> bool:
@@ -258,12 +270,8 @@ def _sweep_tick_pins() -> None:
 
 #: v4 그림자 판정(본문 전체). 기본 꺼짐 -- 백테스트가 본문을 못 구해 운영과
 #: 조건이 달라지므로 쓸 수 없다고 결론이 났다. 켜면 판정 비용이 두 배가 된다.
-V4_SHADOW_ENABLED = os.environ.get("DAYTRADE_NEWS_V4_SHADOW", "").strip().lower() in {
-    "1",
-    "true",
-    "yes",
-    "on",
-}
+#: Read once at import, as before (`NewsShadowEnv` keeps the old truthy set).
+V4_SHADOW_ENABLED = NewsShadowEnv().v4_shadow
 
 #: 판정 연속 실패가 이만큼 쌓이면 신규 진입을 자동으로 멈춘다. 한 번의 일시적
 #: 오류로 하루를 날리지 않을 만큼 크고, 크레딧 소진·키 만료처럼 계속되는 고장을
@@ -305,12 +313,13 @@ class JudgmentLog:
         """
         return key in self._keys
 
-    def append(self, key: str, record: dict) -> None:
+    def append(self, key: str, record: JudgmentRecord) -> None:
         """Append one judgment row and mark its key seen.
 
         Args:
             key: Pair key `<article id>|<ticker>`.
-            record: Row fields (serialised with ``default=str``).
+            record: Row fields after ``key`` (``judgment_schema``; serialised with
+                ``default=str``).
         """
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self._path.open("a") as f:
@@ -392,23 +401,21 @@ async def process_pair(
         # 운영이 실제로 판정한 풀을 그대로 보게.
         judgments.append(
             pair_key,
-            {
-                "article_id": str(article.id),
-                "ticker": ticker.value,
-                "name": stock.name,
-                "title": article.title,
-                "category": article.category,
-                "published_at": article.published_at.isoformat(),
-                "judged_at": dt.datetime.now(KST).isoformat(),
-                "full_body_chars": 0,
-                "prefilter_skipped": True,
-                "prefilter_reason": reason,
-                "prefilter_tag": (
-                    reason.split(":", 1)[1] if reason.startswith("roundup:") else None
-                ),
-                "v2": None,
-                "v4_shadow": None,
-            },
+            PrefilterSkippedRow(
+                article_id=str(article.id),
+                ticker=ticker.value,
+                name=stock.name,
+                title=article.title,
+                category=article.category,
+                published_at=article.published_at.isoformat(),
+                judged_at=dt.datetime.now(KST).isoformat(),
+                full_body_chars=0,
+                prefilter_skipped=True,
+                prefilter_reason=reason,
+                prefilter_tag=reason.split(":", 1)[1] if reason.startswith("roundup:") else None,
+                v2=None,
+                v4_shadow=None,
+            ),
         )
         return
 
@@ -505,18 +512,18 @@ async def process_pair(
 
     judgments.append(
         pair_key,
-        {
-            "article_id": str(article.id),
-            "ticker": ticker.value,
-            "name": stock.name,
-            "title": article.title,
-            "category": article.category,
-            "published_at": article.published_at.isoformat(),
-            "judged_at": dt.datetime.now(KST).isoformat(),
-            "full_body_chars": len(full_body_text or ""),
-            "v2": {**asdict(features), "score": features.score()},
-            "v4_shadow": {**asdict(shadow), "score": shadow.score()} if shadow else None,
-        },
+        JudgedRow(
+            article_id=str(article.id),
+            ticker=ticker.value,
+            name=stock.name,
+            title=article.title,
+            category=article.category,
+            published_at=article.published_at.isoformat(),
+            judged_at=dt.datetime.now(KST).isoformat(),
+            full_body_chars=len(full_body_text or ""),
+            v2={**asdict(features), "score": features.score()},
+            v4_shadow={**asdict(shadow), "score": shadow.score()} if shadow else None,
+        ),
     )
     # 장전 판정 종목은 매수 여부와 상관없이 수집기에 핀한다 (2026-10-05).
     # 매수 판정만 핀하면 호가·체결 표본이 판정 결과에 조건부가 돼, "도착 시점
@@ -740,7 +747,9 @@ def log_no_chase_basis(
     # (Also warms the minute_bars chunk; the first cold read took ~15 s on 2026-10-13.)
     try:
         regular = db_client.get_regular_session_close(
-            Ticker(value="005930"), before=today, lookback_days=14
+            Ticker(value=SESSION_PROBE_CODE),
+            before=today,
+            lookback_days=PRIOR_SESSION_LOOKBACK_DAYS,
         )
     except Exception:
         logger.exception("news_signal_poller: regular-close startup check failed, continuing")
@@ -774,14 +783,15 @@ async def _run_locked(
         paper: Paper orders on real quotes, with paper ledger, judgments and kill switch.
 
     Raises:
-        KeyError: If ``GPTQ_DATABASE_URL``, ``KIWOOM_APP_KEY`` or ``KIWOOM_APP_SECRET`` is
-            not set.
+        pydantic.ValidationError: If ``GPTQ_DATABASE_URL`` (checked before the database
+            manager is built), ``KIWOOM_APP_KEY`` or ``KIWOOM_APP_SECRET`` is not set.
     """
-    db = DatabaseManager(database_url=os.environ["GPTQ_DATABASE_URL"])
+    db = DatabaseManager(database_url=GptqDatabaseEnv().database_url.get_secret_value())
+    kiwoom_env = KiwoomEnv()
     api = KiwoomAPI(
-        app_key=os.environ["KIWOOM_APP_KEY"],
-        app_secret=os.environ["KIWOOM_APP_SECRET"],
-        is_mock=os.environ.get("GPTQ_KIWOOM_IS_MOCK", "true").lower() != "false",
+        app_key=kiwoom_env.app_key.get_secret_value(),
+        app_secret=kiwoom_env.app_secret.get_secret_value(),
+        is_mock=kiwoom_env.is_mock,
     )
     broker = KiwoomBroker(api=api)
     if not broker.connect():
@@ -800,8 +810,8 @@ async def _run_locked(
     try:
         stocks = db_client.get_stock_master()
         prior_bars = db_client.get_adjusted_daily_bars(
-            Ticker(value="005930"),
-            start=today - dt.timedelta(days=14),
+            Ticker(value=SESSION_PROBE_CODE),
+            start=today - dt.timedelta(days=PRIOR_SESSION_LOOKBACK_DAYS),
             end=today - dt.timedelta(days=1),
         )
     except Exception:
@@ -876,7 +886,7 @@ async def _run_locked(
         async with (
             AnthropicClient() as claude,
             TossNewsClient() as news_client,
-            httpx.AsyncClient(headers=DETAIL_HTTP_HEADERS, timeout=15) as http,
+            httpx.AsyncClient(headers=DETAIL_HTTP_HEADERS, timeout=DETAIL_HTTP_TIMEOUT_S) as http,
         ):
             next_news_poll = dt.datetime.now(KST)
             kill_logged = False

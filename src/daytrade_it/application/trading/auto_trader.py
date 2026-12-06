@@ -83,6 +83,27 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from daytrade_it.application.trading.ledger_schema import (
+    AddOnCancelledPayload,
+    AddOnDryRunPayload,
+    AddOnFailedPayload,
+    AddOnSubmittedPayload,
+    BaselinePayload,
+    EntryCancelledPayload,
+    EntryDryRunPayload,
+    EntryRefusedPayload,
+    EntrySubmittedPayload,
+    EntryUnknownPayload,
+    ExitCancelledPayload,
+    ExitDryRunPayload,
+    ExitFailedPayload,
+    ExitSignalPayload,
+    ExitSubmittedPayload,
+    FillPayload,
+    LedgerPayload,
+    OrderResolvedPayload,
+    OvernightPositionsPayload,
+)
 from daytrade_it.domain.entities.signal import SignalDirection, TradingSignal
 from daytrade_it.domain.services.risk_manager import RiskConfig, RiskManager
 from daytrade_it.infrastructure.brokers.base import (
@@ -99,6 +120,31 @@ from daytrade_it.shared.killswitch import stop_file_active
 from daytrade_it.shared.logging import get_logger
 
 logger = get_logger(__name__)
+
+#: Regular session open (KST). Kiwoom also returns NXT pre-market bars; the exit and
+#: add-on rules count only bars from here, as evaluated.
+_REGULAR_SESSION_OPEN = dt.time(9, 0)
+
+#: Deposit cash must cover the ask times this (fees and slippage headroom); Kiwoom's
+#: orderable amount includes margin, so the check uses deposit cash.
+_CASH_BUFFER = Decimal("1.01")
+
+#: Moving-average windows (1-minute closes) of the add-on trend check: MA5 > MA20.
+_ADD_ON_MA_FAST = 5
+_ADD_ON_MA_SLOW = 20
+
+#: Shares per add-on order, and the most the trader sells of a ticker: one entry share,
+#: two after an add-on.
+_ADD_ON_QUANTITY = Decimal(1)
+_SHARES_PER_ENTRY = 1
+_SHARES_AFTER_ADD_ON = 2
+
+#: core `RiskGate.check_total_exposure` allows `max_position_value` times this, so
+#: `max_trader_exposure` is divided by it to set the account-exposure cap.
+_EXPOSURE_MULT = 10
+
+#: `git rev-parse HEAD` timeout for the baseline row, seconds.
+_GIT_SHA_TIMEOUT_S = 5
 
 
 @dataclass(frozen=True)
@@ -277,7 +323,7 @@ def _git_sha() -> str | None:
             cwd=Path(__file__).resolve().parent,
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=_GIT_SHA_TIMEOUT_S,
             check=False,
         )
     except Exception:
@@ -352,7 +398,7 @@ def vwap_exit_hit(
     """
     minute = now.replace(tzinfo=None, second=0, microsecond=0)
     # Regular session only, as evaluated: Kiwoom also returns NXT pre/after-market bars.
-    done = [b for b in bars if b.ts.time() >= dt.time(9, 0) and b.ts < minute]
+    done = [b for b in bars if b.ts.time() >= _REGULAR_SESSION_OPEN and b.ts < minute]
     volume = sum(b.volume for b in done)
     if not done or volume <= 0 or entry <= 0:
         return False, None, None
@@ -401,7 +447,7 @@ def _after_entry(
         ``(completed regular-session bars, those after the entry minute)``.
     """
     minute = now.replace(tzinfo=None, second=0, microsecond=0)
-    done = [b for b in bars if b.ts.time() >= dt.time(9, 0) and b.ts < minute]
+    done = [b for b in bars if b.ts.time() >= _REGULAR_SESSION_OPEN and b.ts < minute]
     after = entered_at.replace(tzinfo=None, second=0, microsecond=0) + dt.timedelta(minutes=1)
     return done, [b for b in done if b.ts >= after]
 
@@ -505,14 +551,14 @@ def add_on_hit(bars: list[MinuteBar], entry: Decimal, now: dt.datetime, min_gain
         volume or ``entry <= 0``.
     """
     minute = now.replace(tzinfo=None, second=0, microsecond=0)
-    done = [b for b in bars if b.ts.time() >= dt.time(9, 0) and b.ts < minute]
+    done = [b for b in bars if b.ts.time() >= _REGULAR_SESSION_OPEN and b.ts < minute]
     volume = sum(b.volume for b in done)
-    if len(done) < 20 or volume <= 0 or entry <= 0:
+    if len(done) < _ADD_ON_MA_SLOW or volume <= 0 or entry <= 0:
         return False
     close = done[-1].close
     vwap = sum(b.close * b.volume for b in done) / volume
-    ma5 = sum(b.close for b in done[-5:]) / 5
-    ma20 = sum(b.close for b in done[-20:]) / 20
+    ma5 = sum(b.close for b in done[-_ADD_ON_MA_FAST:]) / _ADD_ON_MA_FAST
+    ma20 = sum(b.close for b in done[-_ADD_ON_MA_SLOW:]) / _ADD_ON_MA_SLOW
     return close / entry - 1 >= min_gain and close > vwap and ma5 > ma20
 
 
@@ -624,12 +670,15 @@ class AutoTrader:
         """
         return self._ledger_dir / f"{day.isoformat()}.jsonl"
 
-    def _record(self, event: str, **payload: Any) -> None:
+    def _record(self, event: str, payload: LedgerPayload) -> None:
         """Append a row to today's ledger and apply it to the in-memory state.
 
+        The row is ``ts``, ``event``, ``live`` and then the payload keys in order
+        (schemas in ``ledger_schema``; values are JSON-native, ``default=str`` is a guard).
+
         Args:
-            event: Ledger event name.
-            **payload: Extra row fields (serialised with ``default=str``).
+            event: Ledger event name (a key of ``ledger_schema.LEDGER_PAYLOAD_SCHEMAS``).
+            payload: The event's fields, built with its payload TypedDict.
         """
         self._ledger_dir.mkdir(parents=True, exist_ok=True)
         row = {"ts": self._clock().isoformat(), "event": event, "live": self._live, **payload}
@@ -714,10 +763,12 @@ class AutoTrader:
             logger.warning("auto_trader: baseline cash lookup failed (recorded as null)")
         self._record(
             "baseline",
-            positions={p.ticker: int(p.quantity) for p in positions if p.quantity > 0},
-            git_sha=_git_sha(),
-            limits=limits_to_strings(self._limits),
-            cash=None if cash is None else str(cash),
+            BaselinePayload(
+                positions={p.ticker: int(p.quantity) for p in positions if p.quantity > 0},
+                git_sha=_git_sha(),
+                limits=limits_to_strings(self._limits),
+                cash=None if cash is None else str(cash),
+            ),
         )
         return True
 
@@ -789,13 +840,14 @@ class AutoTrader:
             logger.exception("auto_trader: account lookup failed", ticker=ticker)
             return None
         committed = self._committed()
-        if cash - committed < quote.ask * Decimal("1.01"):
+        if cash - committed < quote.ask * _CASH_BUFFER:
             return skip(f"insufficient deposit cash ({cash} - {committed} committed)")
 
         if not self._live:
             logger.info("auto_trader: DRY RUN would buy", ticker=ticker, limit=str(quote.ask))
             self._record(
-                "entry_dry_run", ticker=ticker, limit=str(quote.ask), signal_id=str(signal.id)
+                "entry_dry_run",
+                EntryDryRunPayload(ticker=ticker, limit=str(quote.ask), signal_id=str(signal.id)),
             )
             return None
 
@@ -808,7 +860,7 @@ class AutoTrader:
                 broker=self._broker,
                 risk_manager=RiskManager(
                     # check_total_exposure allows max_position_value * 10.
-                    RiskConfig(max_position_value=self._limits.max_trader_exposure / 10)
+                    RiskConfig(max_position_value=self._limits.max_trader_exposure / _EXPOSURE_MULT)
                 ),
             )
         )
@@ -819,22 +871,27 @@ class AutoTrader:
         except ValueError as exc:
             # Pre-order refusals: kill switch, price band, holdings, risk gate.
             logger.warning("auto_trader: entry refused", ticker=ticker, reason=str(exc))
-            self._record("entry_refused", ticker=ticker, reason=str(exc))
+            self._record("entry_refused", EntryRefusedPayload(ticker=ticker, reason=str(exc)))
             return None
         except Exception as exc:
             # Could be a broker rejection or a failure after submission --
             # never retry this ticker today.
             logger.exception("auto_trader: entry outcome unknown", ticker=ticker)
-            self._record("entry_unknown", ticker=ticker, error=str(exc), signal_id=str(signal.id))
+            self._record(
+                "entry_unknown",
+                EntryUnknownPayload(ticker=ticker, error=str(exc), signal_id=str(signal.id)),
+            )
             return None
 
         self._record(
             "entry_submitted",
-            ticker=ticker,
-            order_id=result.broker_order_id,
-            limit=str(quote.ask),
-            quantity=result.quantity,
-            signal_id=str(signal.id),
+            EntrySubmittedPayload(
+                ticker=ticker,
+                order_id=result.broker_order_id,
+                limit=str(quote.ask),
+                quantity=result.quantity,
+                signal_id=str(signal.id),
+            ),
         )
         logger.info(
             "auto_trader: ENTRY SUBMITTED",
@@ -930,7 +987,10 @@ class AutoTrader:
                 # Entries and add-ons: the TTL path (`_cancel_entry`,
                 # `_cancel_add_on`) owns "not found".
                 if role == "exit":
-                    self._record("exit_resolved", order_id=order_id, ticker=ticker, reason="gone")
+                    self._record(
+                        "exit_resolved",
+                        OrderResolvedPayload(order_id=order_id, ticker=ticker, reason="gone"),
+                    )
                 continue
             except Exception:
                 # A failed lookup (rate limit on the shared app key, network)
@@ -947,7 +1007,10 @@ class AutoTrader:
                 continue
             if self._record_fill_if_done(order_id, ticker, role, status):
                 reason = "filled" if status.filled_quantity > 0 else "gone"
-                self._record(f"{role}_resolved", order_id=order_id, ticker=ticker, reason=reason)
+                self._record(
+                    f"{role}_resolved",
+                    OrderResolvedPayload(order_id=order_id, ticker=ticker, reason=reason),
+                )
 
     def _record_fill_if_done(
         self, order_id: str, ticker: str, role: str, status: OrderStatus
@@ -968,12 +1031,14 @@ class AutoTrader:
         if status.filled_quantity > 0 and status.filled_avg_price is not None:
             self._record(
                 "fill",
-                ticker=ticker,
-                order_id=order_id,
-                side="SELL" if role == "exit" else "BUY",
-                quantity=int(status.filled_quantity),
-                avg_price=str(status.filled_avg_price),
-                role=role,
+                FillPayload(
+                    ticker=ticker,
+                    order_id=order_id,
+                    side="SELL" if role == "exit" else "BUY",
+                    quantity=int(status.filled_quantity),
+                    avg_price=str(status.filled_avg_price),
+                    role=role,
+                ),
             )
         return True
 
@@ -1061,10 +1126,12 @@ class AutoTrader:
             if hit:
                 self._record(
                     "exit_signal",
-                    ticker=ticker,
-                    reason=reason,
-                    close=str(close),
-                    vwap=str(vwap),
+                    ExitSignalPayload(
+                        ticker=ticker,
+                        reason=reason,
+                        close=str(close),
+                        vwap=str(vwap),
+                    ),
                 )
                 logger.info(
                     "auto_trader: EARLY EXIT",
@@ -1110,7 +1177,7 @@ class AutoTrader:
         committed = self._committed()
         if committed + quote.ask > lim.max_trader_exposure:
             return skip(f"exposure cap ({committed} + {quote.ask} > {lim.max_trader_exposure})")
-        if cash - committed < quote.ask * Decimal("1.01"):
+        if cash - committed < quote.ask * _CASH_BUFFER:
             return skip(f"insufficient deposit cash ({cash} - {committed} committed)")
         try:
             blocked = _disclosure_blocks(ticker)
@@ -1120,13 +1187,16 @@ class AutoTrader:
         if blocked:
             return skip("DART hard disclosure or data unavailable")
         if not self._live:
-            self._record("add_on_dry_run", ticker=ticker, limit=str(quote.ask))
+            self._record(
+                "add_on_dry_run",
+                AddOnDryRunPayload(ticker=ticker, limit=str(quote.ask)),
+            )
             return None
         try:
             result = self._broker.place_order(
                 Order(
                     ticker=ticker,
-                    quantity=Decimal(1),
+                    quantity=_ADD_ON_QUANTITY,
                     side=OrderSide.BUY,
                     order_type=OrderType.LIMIT,
                     limit_price=quote.ask,
@@ -1134,10 +1204,14 @@ class AutoTrader:
             )
         except Exception as exc:
             logger.exception("auto_trader: ADD-ON ORDER FAILED", ticker=ticker)
-            self._record("add_on_failed", ticker=ticker, error=str(exc))
+            self._record(
+                "add_on_failed",
+                AddOnFailedPayload(ticker=ticker, error=str(exc)),
+            )
             return None
         self._record(
-            "add_on_submitted", ticker=ticker, order_id=result.order_id, limit=str(quote.ask)
+            "add_on_submitted",
+            AddOnSubmittedPayload(ticker=ticker, order_id=result.order_id, limit=str(quote.ask)),
         )
         logger.info("auto_trader: ADD-ON SUBMITTED", ticker=ticker, limit=str(quote.ask))
         return None
@@ -1153,7 +1227,10 @@ class AutoTrader:
         try:
             status = self._broker.get_order_status(order_id)
         except OrderNotFoundError:
-            self._record("add_on_resolved", order_id=order_id, ticker=ticker, reason=reason)
+            self._record(
+                "add_on_resolved",
+                OrderResolvedPayload(order_id=order_id, ticker=ticker, reason=reason),
+            )
             return
         except Exception:
             # Failed lookup: the order may still rest. Keep it open; the next
@@ -1166,7 +1243,10 @@ class AutoTrader:
             )
             return
         if self._record_fill_if_done(order_id, ticker, "add_on", status):
-            self._record("add_on_resolved", order_id=order_id, ticker=ticker, reason=reason)
+            self._record(
+                "add_on_resolved",
+                OrderResolvedPayload(order_id=order_id, ticker=ticker, reason=reason),
+            )
             return
         try:
             cancelled = self._broker.cancel_order(order_id)
@@ -1174,7 +1254,10 @@ class AutoTrader:
             logger.exception("auto_trader: add-on cancel failed", order_id=order_id, ticker=ticker)
             return
         if cancelled:
-            self._record("add_on_cancelled", order_id=order_id, ticker=ticker, reason=reason)
+            self._record(
+                "add_on_cancelled",
+                AddOnCancelledPayload(order_id=order_id, ticker=ticker, reason=reason),
+            )
 
     def _cancel_pending_add_ons(self, ticker: str | None, *, reason: str) -> None:
         """Cancel open add-on orders of one ticker, or of all tickers.
@@ -1212,7 +1295,10 @@ class AutoTrader:
         except OrderNotFoundError:
             # Not in the unfilled list: filled or already gone. Positions
             # are the truth for whether shares exist (N-3).
-            self._record("entry_resolved", order_id=order_id, ticker=ticker, reason=reason)
+            self._record(
+                "entry_resolved",
+                OrderResolvedPayload(order_id=order_id, ticker=ticker, reason=reason),
+            )
             return
         except Exception:
             # Failed lookup: the order may still rest. Keep it open so the
@@ -1225,7 +1311,10 @@ class AutoTrader:
             )
             return
         if self._record_fill_if_done(order_id, ticker, "entry", status):
-            self._record("entry_resolved", order_id=order_id, ticker=ticker, reason=reason)
+            self._record(
+                "entry_resolved",
+                OrderResolvedPayload(order_id=order_id, ticker=ticker, reason=reason),
+            )
             return
         try:
             cancelled = self._broker.cancel_order(order_id)
@@ -1235,10 +1324,12 @@ class AutoTrader:
         if cancelled:
             self._record(
                 "entry_cancelled",
-                order_id=order_id,
-                ticker=ticker,
-                reason=reason,
-                filled=int(status.filled_quantity),
+                EntryCancelledPayload(
+                    order_id=order_id,
+                    ticker=ticker,
+                    reason=reason,
+                    filled=int(status.filled_quantity),
+                ),
             )
         else:
             logger.error("auto_trader: cancel refused by broker", order_id=order_id, ticker=ticker)
@@ -1275,7 +1366,7 @@ class AutoTrader:
         for ticker in s.entries:
             if ticker in s.never_filled or ticker in s.flat:
                 continue
-            cap = 2 if ticker in s.add_ons else 1
+            cap = _SHARES_AFTER_ADD_ON if ticker in s.add_ons else _SHARES_PER_ENTRY
             qty = min(above.get(ticker, 0), cap)
             if qty > 0:
                 own[ticker] = qty
@@ -1306,7 +1397,10 @@ class AutoTrader:
         own = self._own_from(above)
         if own:
             logger.error("auto_trader: POSITIONS LEFT OPEN AT SHUTDOWN", positions=own)
-            self._record("overnight_positions", positions=own)
+            self._record(
+                "overnight_positions",
+                OvernightPositionsPayload(positions=own),
+            )
         unverified = {t: q for t, q in above.items() if t in self._state.flat}
         if unverified:
             # Either another party bought after our exit, or our exit order
@@ -1388,7 +1482,10 @@ class AutoTrader:
             )
             self._last_fill_check.pop(order_id, None)
             return False
-        self._record("exit_cancelled", order_id=order_id, ticker=ticker)
+        self._record(
+            "exit_cancelled",
+            ExitCancelledPayload(order_id=order_id, ticker=ticker),
+        )
         return True
 
     def _sell(self, ticker: str, quantity: int) -> None:
@@ -1413,7 +1510,10 @@ class AutoTrader:
         limit = quote.bid * (1 - discount)
         if not self._live:
             self._record(
-                "exit_dry_run", ticker=ticker, quantity=quantity, limit=str(limit), attempt=attempt
+                "exit_dry_run",
+                ExitDryRunPayload(
+                    ticker=ticker, quantity=quantity, limit=str(limit), attempt=attempt
+                ),
             )
             return
         try:
@@ -1428,14 +1528,19 @@ class AutoTrader:
             )
         except Exception as exc:
             logger.exception("auto_trader: EXIT ORDER FAILED", ticker=ticker)
-            self._record("exit_failed", ticker=ticker, error=str(exc), attempt=attempt)
+            self._record(
+                "exit_failed",
+                ExitFailedPayload(ticker=ticker, error=str(exc), attempt=attempt),
+            )
             return
         self._record(
             "exit_submitted",
-            ticker=ticker,
-            order_id=result.order_id,
-            quantity=quantity,
-            limit=str(limit),
-            attempt=attempt,
+            ExitSubmittedPayload(
+                ticker=ticker,
+                order_id=result.order_id,
+                quantity=quantity,
+                limit=str(limit),
+                attempt=attempt,
+            ),
         )
         logger.info("auto_trader: EXIT SUBMITTED", ticker=ticker, limit=str(limit), attempt=attempt)

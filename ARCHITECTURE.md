@@ -208,16 +208,17 @@ scripts/eval/replay_parity.main (require_backtest_host: simnode 전용)
 
 ### 5.4 환경 변수 (이름만)
 
-직접 읽는 변수:
+직접 읽는 변수. 라이브 경로(poller·`anthropic_client`·`mention_prefilter`·`mcp_server`·alembic)는
+`shared/config/runtime_env.py` 의 클래스로 읽는다(이름·기본값·파싱 규칙, ADR-007):
 
 | 변수 | 읽는 곳 | 용도 | 필수 |
 |---|---|---|---|
-| `ANTHROPIC_API_KEY` | `anthropic_client.py:325`, `scripts/eval/eval_news_prompts.py:308` | LLM 판정 | poller 필수 |
-| `GPTQ_DATABASE_URL` | `news_signal_poller.py:668`(없으면 KeyError), `alembic/env.py:33`, settings | gptquant DSN | poller 필수(`--paper` 도) |
-| `KIWOOM_APP_KEY`, `KIWOOM_APP_SECRET` | `news_signal_poller.py:670-671` | 키움 인증 | poller 필수 |
-| `GPTQ_KIWOOM_IS_MOCK` | poller `:672`(기본 true=모의), preopen | 실서버/모의 | 데몬이 false 로 설정 |
-| `DAYTRADE_NEWS_PREFILTER`, `DAYTRADE_NEWS_PREFILTER_MAX_CODES`, `DAYTRADE_NEWS_PREFILTER_INDEX_MIN_CODES` | `application/news/mention_prefilter.py:186,169,140` | 프리필터 | 기본 꺼짐/11/5, 데몬이 켬 |
-| `DAYTRADE_NEWS_V4_SHADOW` | poller `:243` | v4 그림자 판정 | 기본 꺼짐 |
+| `ANTHROPIC_API_KEY` | `anthropic_client.py`(`AnthropicEnv`), `scripts/eval/eval_news_prompts.py:308` | LLM 판정 | poller 필수 |
+| `GPTQ_DATABASE_URL` | poller `_run_locked`(`GptqDatabaseEnv`, 없으면 ValidationError), alembic(`MigrationDatabaseEnv`), settings | gptquant DSN | poller 필수(`--paper` 도) |
+| `KIWOOM_APP_KEY`, `KIWOOM_APP_SECRET` | poller `_run_locked`(`KiwoomEnv`) | 키움 인증 | poller 필수 |
+| `GPTQ_KIWOOM_IS_MOCK` | poller(`KiwoomEnv`, `"false"` 가 아니면 모의), preopen | 실서버/모의 | 데몬이 false 로 설정 |
+| `DAYTRADE_NEWS_PREFILTER`, `DAYTRADE_NEWS_PREFILTER_MAX_CODES`, `DAYTRADE_NEWS_PREFILTER_INDEX_MIN_CODES` | `application/news/mention_prefilter.py`(`NewsPrefilterEnv`, 호출 시) | 프리필터 | 기본 꺼짐/11/5, 데몬이 켬 |
+| `DAYTRADE_NEWS_V4_SHADOW` | poller(`NewsShadowEnv`, import 시) | v4 그림자 판정 | 기본 꺼짐 |
 | `KR_QUANT_DB` | `scripts/eval/forward_gate.py:51`, `replay_parity.py`, `build_replay_events.py`, `scripts/research/*` 등 | kr_quant DSN | 해당 스크립트 필수 |
 | `KQC_RUNS_ROOT` | krx-quant-core | 실행 장부 루트 | 선택 |
 | `E2E_BASE_URL` | `tests/e2e` | e2e 대상 | 선택 |

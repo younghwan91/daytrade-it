@@ -31,6 +31,7 @@ from daytrade_it.interfaces.mcp.tools import (
     get_mcp_tools,
     get_tool_by_name,
 )
+from daytrade_it.shared.config.runtime_env import OpenAIKeyEnv
 from daytrade_it.shared.logging import configure_logging, get_logger
 
 logger = get_logger(__name__)
@@ -643,10 +644,8 @@ async def main() -> None:
     # First, before anything (create_server, MCPServer.__init__) logs.
     configure_stdio_logging()
 
-    import os
-
-    # Get API keys from environment
-    openai_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("GPTQ_OPENAI_API_KEY")
+    # Get API keys from environment (OPENAI_API_KEY, else GPTQ_OPENAI_API_KEY)
+    openai_key = OpenAIKeyEnv().resolved_api_key()
 
     server = create_server(
         openai_api_key=openai_key,

@@ -5,7 +5,6 @@ This module configures how Alembic runs migrations.
 """
 
 import asyncio
-import os
 import sys
 from logging.config import fileConfig
 from pathlib import Path
@@ -18,6 +17,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from daytrade_it.infrastructure.persistence.models import Base  # noqa: E402
+from daytrade_it.shared.config.runtime_env import MigrationDatabaseEnv, secret_value  # noqa: E402
 
 target_metadata = Base.metadata
 
@@ -30,7 +30,7 @@ if config.config_file_name is not None:
 # `shared.config.settings.DatabaseSettings`) over alembic.ini's hardcoded
 # placeholder, so `alembic upgrade head` targets whatever database the app
 # is actually configured against rather than a stale default.
-_env_db_url = os.environ.get("GPTQ_DATABASE_URL")
+_env_db_url = secret_value(MigrationDatabaseEnv().database_url)
 if _env_db_url:
     config.set_main_option("sqlalchemy.url", _env_db_url)
 

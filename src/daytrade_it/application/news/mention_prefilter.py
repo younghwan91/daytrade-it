@@ -69,8 +69,9 @@ Default is OFF. Live and backtest must read the same switch -- use
 
 from __future__ import annotations
 
-import os
 import re
+
+from daytrade_it.shared.config.runtime_env import NewsPrefilterEnv
 
 # Syndicated market-roundup / price-table columns. Each measured at <= 0.22% BUY
 # rate against a 17.30% base, over 97,721 judged pairs.
@@ -100,21 +101,15 @@ DATED_ROUNDUP_RE = re.compile(r"^\d{4}(?:마감체크|개장체크|주요일정|
 # wires use interchangeably.
 BRACKET_RE = re.compile(r"^\s*[\[\(（【]([^\]\)）】]{1,24})[\]\)）】]")
 
-_TRUTHY = frozenset({"1", "true", "yes", "on"})
-
 # Module-level default. Flip this (or set DAYTRADE_NEWS_PREFILTER) to turn the
 # filter on for live judging, the sweep shadow and batch judging at once.
 PREFILTER_ENABLED = False
-
-_ENV_VAR = "DAYTRADE_NEWS_PREFILTER"
 
 # Articles tagged with more than this many companies are dropped. 11 leaves
 # enough of the 0.5% BUY-loss budget for the index rule below; N=10 alone costs
 # 0.331% and would push the three-rule total over the bar on the newer half of
 # the sample. 0 disables the fan-out rule.
 FANOUT_MAX = 11
-
-_FANOUT_ENV_VAR = "DAYTRADE_NEWS_PREFILTER_MAX_CODES"
 
 # Index names. A title naming one of these on an article tagged to
 # INDEX_FANOUT_MIN+ companies is index commentary ("코스피, 7999 찍고 7643
@@ -124,8 +119,6 @@ INDEX_TOKENS: frozenset[str] = frozenset({"코스피", "코스닥"})
 
 #: Fan-out floor for the index rule. 0 disables it.
 INDEX_FANOUT_MIN = 5
-
-_INDEX_ENV_VAR = "DAYTRADE_NEWS_PREFILTER_INDEX_MIN_CODES"
 
 
 def index_fanout_min(override: int | None = None) -> int:
@@ -143,13 +136,8 @@ def index_fanout_min(override: int | None = None) -> int:
     """
     if override is not None:
         return int(override)
-    raw = os.environ.get(_INDEX_ENV_VAR)
-    if raw is not None:
-        try:
-            return int(raw.strip())
-        except ValueError:
-            return INDEX_FANOUT_MIN
-    return INDEX_FANOUT_MIN
+    floor = NewsPrefilterEnv().index_min_codes
+    return INDEX_FANOUT_MIN if floor is None else floor
 
 
 def index_token(title: str | None, related_count: int | None, floor: int) -> str | None:
@@ -187,13 +175,8 @@ def fanout_max(override: int | None = None) -> int:
     """
     if override is not None:
         return int(override)
-    raw = os.environ.get(_FANOUT_ENV_VAR)
-    if raw is not None:
-        try:
-            return int(raw.strip())
-        except ValueError:
-            return FANOUT_MAX
-    return FANOUT_MAX
+    ceiling = NewsPrefilterEnv().max_codes
+    return FANOUT_MAX if ceiling is None else ceiling
 
 
 def prefilter_enabled(override: bool | None = None) -> bool:
@@ -210,10 +193,8 @@ def prefilter_enabled(override: bool | None = None) -> bool:
     """
     if override is not None:
         return bool(override)
-    raw = os.environ.get(_ENV_VAR)
-    if raw is not None:
-        return raw.strip().lower() in _TRUTHY
-    return PREFILTER_ENABLED
+    enabled = NewsPrefilterEnv().enabled
+    return PREFILTER_ENABLED if enabled is None else enabled
 
 
 def roundup_tag(title: str | None) -> str | None:
