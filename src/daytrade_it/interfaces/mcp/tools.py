@@ -15,7 +15,7 @@ from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, TypeVar
+from typing import Annotated, Any, TypeVar
 from uuid import UUID, uuid5
 
 from krx_quant_core.runtime import DataSpec, Run, start_run
@@ -23,9 +23,6 @@ from pydantic import BaseModel, Field
 
 from daytrade_it.shared.killswitch import stop_file_active
 from daytrade_it.shared.runtime_host import require_backtest_host
-
-if TYPE_CHECKING:
-    from daytrade_it.application.container import Container
 
 # Type variable for generic tool functions
 T = TypeVar("T")
@@ -355,7 +352,7 @@ class MCPToolContext:
     """Context for MCP tool execution with service dependencies.
 
     This class provides access to application services for tool implementations.
-    It should be initialized with a DI container or individual services.
+    It should be initialized with individual services.
     """
 
     _instance: MCPToolContext | None = None
@@ -363,7 +360,6 @@ class MCPToolContext:
 
     def __init__(
         self,
-        tiingo_client: Any | None = None,
         openai_client: Any | None = None,
         signal_repository: Any | None = None,
         trade_repository: Any | None = None,
@@ -376,7 +372,6 @@ class MCPToolContext:
         risk_manager: Any | None = None,
     ) -> None:
         """Initialize the tool context with service dependencies."""
-        self.tiingo_client = tiingo_client
         self.openai_client = openai_client
         self.signal_repository = signal_repository
         self.trade_repository = trade_repository
@@ -386,8 +381,8 @@ class MCPToolContext:
         self.model_trainer = model_trainer
         self.settings = settings
         #: application.handlers.backtest.BacktestHandler, lazily created by
-        #: the backtest() tool below (Task 13) if not injected here via a
-        #: DI container -- see backtest()'s docstring.
+        #: the backtest() tool below (Task 13) if not injected here -- see
+        #: backtest()'s docstring.
         self.backtest_handler = backtest_handler
         #: domain.services.risk_manager.RiskManager (wraps Task 11's
         #: RiskGate). Whole-branch review finding #4: RiskManager/RiskGate
@@ -411,52 +406,6 @@ class MCPToolContext:
     def set_instance(cls, instance: MCPToolContext) -> None:
         """Set the singleton context instance."""
         cls._instance = instance
-
-    @classmethod
-    def from_container(cls, container: Container) -> MCPToolContext:
-        """Create a context from a DI container."""
-        # Lazy imports to avoid circular dependencies
-        from daytrade_it.domain.services.risk_manager import RiskManager
-        from daytrade_it.infrastructure.brokers.base import BrokerInterface
-        from daytrade_it.infrastructure.external.openai_client import OpenAIClient
-        from daytrade_it.infrastructure.external.tiingo_client import TiingoClient
-        from daytrade_it.infrastructure.persistence.repositories import (
-            NewsRepository,
-            PositionRepository,
-            SignalRepository,
-            TradeRepository,
-        )
-        from daytrade_it.shared.config import Settings
-
-        context = cls(
-            tiingo_client=container.resolve(TiingoClient)
-            if container.is_registered(TiingoClient)
-            else None,
-            openai_client=container.resolve(OpenAIClient)
-            if container.is_registered(OpenAIClient)
-            else None,
-            signal_repository=container.resolve(SignalRepository)
-            if container.is_registered(SignalRepository)
-            else None,
-            trade_repository=container.resolve(TradeRepository)
-            if container.is_registered(TradeRepository)
-            else None,
-            news_repository=container.resolve(NewsRepository)
-            if container.is_registered(NewsRepository)
-            else None,
-            position_repository=container.resolve(PositionRepository)
-            if container.is_registered(PositionRepository)
-            else None,
-            broker=container.resolve(BrokerInterface)
-            if container.is_registered(BrokerInterface)
-            else None,
-            settings=container.resolve(Settings) if container.is_registered(Settings) else None,
-            risk_manager=container.resolve(RiskManager)
-            if container.is_registered(RiskManager)
-            else RiskManager(),
-        )
-        cls.set_instance(context)
-        return context
 
     def update_last_signal_time(self) -> None:
         """Update the last signal timestamp."""
@@ -513,7 +462,7 @@ async def analyze_ticker(
     ctx = _get_context()
     ticker = ticker.upper().strip()
 
-    # Get current price from broker or Tiingo
+    # Get current price from broker
     current_price = Decimal("0")
     price_change_pct = 0.0
     name = ticker
@@ -526,75 +475,10 @@ async def analyze_ticker(
         except Exception:
             pass
 
-    if ctx.tiingo_client and current_price == 0:
-        try:
-            # Get price from Tiingo
-            end_date = datetime.now(UTC)
-            start_date = end_date - timedelta(days=2)
-            prices = await ctx.tiingo_client.get_eod_prices(
-                tickers=[ticker],
-                start_date=start_date,
-                end_date=end_date,
-            )
-            if prices:
-                latest = prices[-1]
-                current_price = Decimal(str(latest.get("close", 0)))
-                if len(prices) > 1:
-                    prev_close = Decimal(str(prices[-2].get("close", current_price)))
-                    if prev_close > 0:
-                        price_change_pct = float((current_price - prev_close) / prev_close * 100)
-        except Exception:
-            pass
-
-    # Get recent news with sentiment
+    # No KRX news source is wired into the MCP layer yet (see get_news()),
+    # so recent_news/sentiment stay empty.
     recent_news: list[dict] = []
     sentiment_summary: dict | None = None
-
-    if include_news and ctx.tiingo_client:
-        try:
-            news_start = datetime.now(UTC) - timedelta(hours=news_hours)
-            articles = await ctx.tiingo_client.get_news(
-                tickers=[ticker],
-                start_date=news_start,
-                limit=10,
-            )
-
-            sentiment_scores = []
-            for article in articles:
-                news_item: dict[str, Any] = {
-                    "title": article.title,
-                    "source": article.source,
-                    "published_at": article.published_at.isoformat(),
-                    "url": str(article.url),
-                }
-
-                # Analyze sentiment if OpenAI client available
-                if ctx.openai_client:
-                    try:
-                        domain_article = article.to_domain_entity()
-                        analysis = await ctx.openai_client.analyze_sentiment(domain_article)
-                        news_item["sentiment_score"] = analysis.sentiment_score
-                        news_item["sentiment_label"] = analysis.sentiment_label
-                        news_item["confidence"] = analysis.confidence
-                        news_item["key_points"] = analysis.key_points
-                        sentiment_scores.append(analysis.sentiment_score)
-                    except Exception:
-                        pass
-
-                recent_news.append(news_item)
-
-            # Calculate aggregate sentiment
-            if sentiment_scores:
-                avg_score = sum(sentiment_scores) / len(sentiment_scores)
-                sentiment_summary = {
-                    "average_score": avg_score,
-                    "articles_analyzed": len(sentiment_scores),
-                    "bullish_count": sum(1 for s in sentiment_scores if s > 0.2),
-                    "bearish_count": sum(1 for s in sentiment_scores if s < -0.2),
-                    "neutral_count": sum(1 for s in sentiment_scores if -0.2 <= s <= 0.2),
-                }
-        except Exception:
-            pass
 
     # Get active signals
     signals: list[dict] = []
