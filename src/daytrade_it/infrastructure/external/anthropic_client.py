@@ -31,7 +31,12 @@ No SDK dependency: a raw httpx call, same as scalp-it's provider.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import math
+import random
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, fields
 from typing import Any
 
@@ -382,6 +387,99 @@ _ANTHROPIC_VERSION = "2023-06-01"
 #: Per-request timeout of the shared `httpx.AsyncClient`, seconds.
 _HTTP_TIMEOUT_S = 30.0
 
+# --- Transient-error retry (issue #18) ---------------------------------------
+# One `_complete` call runs inside the poller's single loop: while it waits, no
+# other pair is judged and `trader.manage` (exits) does not tick. The daemon
+# polls Toss every 20 s (`news_signal_daemon.sh`) and manages every 30 s
+# (`MANAGE_TICK_SECONDS`), so the whole retry episode of one request is capped
+# at one poll interval: a new attempt starts only if the time already spent
+# plus the next wait stays within `_HTTP_RETRY_BUDGET_S`. The attempt in flight
+# is still bounded by `_HTTP_TIMEOUT_S`, so a request that itself hangs to the
+# 30 s timeout uses up the budget and is raised without a retry (as before).
+# Fast failures (429/529/5xx answered in < 1 s, refused connections) get at
+# most two retries after waits of 0.5-1 s and 1-2 s, or `retry-after` capped
+# at 5 s -- at most ~10 s of sleeping per request.
+
+#: Total tries per request, including the first (two retries).
+_HTTP_MAX_ATTEMPTS = 3
+#: Wall-clock budget of one request's retry episode, seconds (= the 20 s poll).
+_HTTP_RETRY_BUDGET_S = 20.0
+#: Backoff before retry n (1-based) is ``min(cap, base * 2**(n-1))``, then
+#: "equal jitter": uniformly scaled into [50 %, 100 %] of that value.
+_BACKOFF_BASE_S = 1.0
+_BACKOFF_CAP_S = 4.0
+#: Upper bound on a server-sent ``retry-after``; a longer ask is cut to this
+#: (the budget check then decides whether waiting is still worth it).
+_RETRY_AFTER_CAP_S = 5.0
+#: Statuses worth another try: 429 rate limit, 529 overloaded, and server-side
+#: 5xx. 501 (not implemented) and 505 (HTTP version) are permanent and are
+#: excluded; every other 4xx (400/401/403/404/413...) is the request's fault
+#: and is never retried.
+_NON_RETRYABLE_5XX = frozenset({501, 505})
+_RETRYABLE_EXTRA_STATUSES = frozenset({429, 529})
+#: Transport failures worth another try: timeouts, connect/read/write errors
+#: (`NetworkError`) and the server dropping the connection mid-response.
+#: Proxy/unsupported-protocol/local-protocol errors are configuration bugs.
+_RETRYABLE_TRANSPORT_ERRORS: tuple[type[httpx.TransportError], ...] = (
+    httpx.TimeoutException,
+    httpx.NetworkError,
+    httpx.RemoteProtocolError,
+)
+
+
+def is_retryable_status(status: int) -> bool:
+    """Whether an HTTP status from the Messages API is transient.
+
+    Args:
+        status: HTTP status code of a non-2xx response.
+
+    Returns:
+        True for 429, 529 and 5xx other than 501/505; False otherwise.
+    """
+    if status in _RETRYABLE_EXTRA_STATUSES:
+        return True
+    return 500 <= status <= 599 and status not in _NON_RETRYABLE_5XX
+
+
+def _retry_after_seconds(header: str | None) -> float | None:
+    """Parse a ``retry-after`` header given in seconds.
+
+    Args:
+        header: Raw header value, or None when absent.
+
+    Returns:
+        The non-negative wait in seconds, or None when absent or not a finite number
+        (an HTTP-date form falls back to the backoff schedule).
+    """
+    if header is None:
+        return None
+    try:
+        seconds = float(header.strip())
+    except ValueError:
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return seconds
+
+
+def retry_delay(attempt: int, retry_after: str | None, jitter: float) -> float:
+    """Wait before the retry that follows failed try ``attempt``.
+
+    Args:
+        attempt: 1-based number of the try that just failed.
+        retry_after: The response's ``retry-after`` header, if any.
+        jitter: A number in [0, 1) that spreads the backoff.
+
+    Returns:
+        ``retry-after`` capped at ``_RETRY_AFTER_CAP_S`` when the header is a
+        number; otherwise the capped exponential backoff with equal jitter.
+    """
+    server_ask = _retry_after_seconds(retry_after)
+    if server_ask is not None:
+        return min(server_ask, _RETRY_AFTER_CAP_S)
+    backoff = min(_BACKOFF_CAP_S, _BACKOFF_BASE_S * 2 ** (attempt - 1))
+    return backoff * (0.5 + 0.5 * jitter)
+
 
 def request_payload(model: str, system: str, user: str) -> dict[str, Any]:
     """Messages API 요청 본문 — Haiku 5.5 기준.
@@ -432,12 +530,23 @@ class AnthropicClient:
     API key read from `ANTHROPIC_API_KEY` if not passed -- never logged.
     """
 
-    def __init__(self, api_key: str | None = None, model: str = DEFAULT_MODEL) -> None:
+    def __init__(
+        self,
+        api_key: str | None = None,
+        model: str = DEFAULT_MODEL,
+        *,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        jitter: Callable[[], float] = random.random,
+    ) -> None:
         """Create the client and its ``httpx.AsyncClient`` (30 s timeout).
 
         Args:
             api_key: Anthropic API key; falls back to ``ANTHROPIC_API_KEY``.
             model: Model id sent with every request.
+            sleep: Awaitable sleep used between transient-error retries.
+            clock: Monotonic clock (seconds) for the retry budget.
+            jitter: Source of numbers in [0, 1) for the backoff jitter.
 
         Raises:
             ExternalAPIError: If no API key is passed or set in the environment.
@@ -449,6 +558,9 @@ class AnthropicClient:
         self._api_key = key
         self._model = model
         self._client = httpx.AsyncClient(timeout=_HTTP_TIMEOUT_S)
+        self._sleep = sleep
+        self._clock = clock
+        self._jitter = jitter
 
     async def close(self) -> None:
         """Close the underlying HTTP client."""
@@ -470,8 +582,57 @@ class AnthropicClient:
         """
         await self.close()
 
+    def _may_retry(
+        self, attempt: int, started: float, delay: float, *, status: int | None, error: str
+    ) -> bool:
+        """Decide whether a transient failure gets another try, and log the decision.
+
+        Only the status, the exception type name and timing are logged -- never
+        the API key, the prompt or the response body.
+
+        Args:
+            attempt: 1-based number of the try that just failed.
+            started: ``self._clock()`` reading taken before the first try.
+            delay: Wait planned before the next try, seconds.
+            status: HTTP status of the failed try, or None for a transport error.
+            error: Exception type name.
+
+        Returns:
+            True if attempts remain and the wait fits the wall-clock budget.
+        """
+        elapsed = self._clock() - started
+        if attempt >= _HTTP_MAX_ATTEMPTS:
+            reason = "attempts"
+        elif elapsed + delay > _HTTP_RETRY_BUDGET_S:
+            reason = "budget"
+        else:
+            logger.warning(
+                "anthropic_client: transient error, retrying",
+                status=status,
+                error=error,
+                attempt=attempt,
+                max_attempts=_HTTP_MAX_ATTEMPTS,
+                delay_s=round(delay, 2),
+                elapsed_s=round(elapsed, 2),
+            )
+            return True
+        logger.warning(
+            "anthropic_client: transient error, giving up",
+            status=status,
+            error=error,
+            attempt=attempt,
+            reason=reason,
+            elapsed_s=round(elapsed, 2),
+        )
+        return False
+
     async def _complete(self, system: str, user: str) -> str:
-        """Send one Messages API request.
+        """Send one Messages API request, retrying transient failures.
+
+        429, 529, 5xx except 501/505, timeouts and network errors are retried up
+        to ``_HTTP_MAX_ATTEMPTS`` tries within ``_HTTP_RETRY_BUDGET_S`` seconds,
+        waiting ``retry_delay()`` between tries. The request body is identical on
+        every try. Other statuses raise at once.
 
         Args:
             system: System prompt text.
@@ -481,19 +642,46 @@ class AnthropicClient:
             Text of the first ``text`` block of the response ("" if none).
 
         Raises:
-            httpx.HTTPStatusError: If the API answers with a non-2xx status.
+            httpx.HTTPStatusError: If the API answers with a non-retryable
+                non-2xx status, or the last retryable one once retries run out.
+            httpx.TransportError: The last timeout/network error once retries run
+                out, or a non-retryable transport error at once.
         """
-        response = await self._client.post(
-            _MESSAGES_URL,
-            headers={
-                "x-api-key": self._api_key,
-                "anthropic-version": _ANTHROPIC_VERSION,
-                "content-type": "application/json",
-            },
-            json=request_payload(self._model, system, user),
-        )
-        response.raise_for_status()
-        return response_text(response.json())
+        payload = request_payload(self._model, system, user)
+        started = self._clock()
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                response = await self._client.post(
+                    _MESSAGES_URL,
+                    headers={
+                        "x-api-key": self._api_key,
+                        "anthropic-version": _ANTHROPIC_VERSION,
+                        "content-type": "application/json",
+                    },
+                    json=payload,
+                )
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                if not is_retryable_status(status):
+                    raise
+                retry_after = exc.response.headers.get("retry-after")
+                delay = retry_delay(attempt, retry_after, self._jitter())
+                if not self._may_retry(
+                    attempt, started, delay, status=status, error=type(exc).__name__
+                ):
+                    raise
+            except _RETRYABLE_TRANSPORT_ERRORS as exc:
+                delay = retry_delay(attempt, None, self._jitter())
+                if not self._may_retry(
+                    attempt, started, delay, status=None, error=type(exc).__name__
+                ):
+                    raise
+            else:
+                return response_text(response.json())
+            await self._sleep(delay)
 
     async def score_article(
         self,
@@ -524,7 +712,9 @@ class AnthropicClient:
 
         Raises:
             ExternalAPIError: If all ``_MAX_RETRIES + 1`` responses violate the schema.
-            httpx.HTTPStatusError: If the API answers with a non-2xx status (not retried).
+            httpx.HTTPStatusError: If the API answers with a non-retryable non-2xx status,
+                or a transient one (429/529/5xx) persists past `_complete`'s retries.
+            httpx.TransportError: If a timeout/network error persists past those retries.
         """
         system, user = build_prompt(
             code=code,

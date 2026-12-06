@@ -101,6 +101,11 @@ class CorePaperBroker(BrokerInterface):
     See the module docstring for the order-id format and status mapping.
     """
 
+    #: Positions come only from this instance's in-memory core ``PaperBroker``, which
+    #: starts empty and changes only on fills of orders placed through this instance
+    #: (``PaperBroker._apply_fill``); nothing else can hold or sell a paper share.
+    positions_exclusive = True
+
     def __init__(
         self,
         data_broker: BrokerInterface,

@@ -31,6 +31,7 @@ from daytrade_it.infrastructure.brokers.base import (
     Quote,
 )
 from daytrade_it.shared.errors import BrokerError, OrderNotFoundError, OrderRejectedError
+from daytrade_it.shared.jsonl import read_jsonl
 
 
 class Clock:
@@ -49,6 +50,7 @@ class Clock:
 class FakeBroker:
     bid: str = "70000"
     ask: str = "70100"
+    positions_exclusive: bool = False  # True: an in-process paper book
 
     def __post_init__(self) -> None:
         self.positions: dict[str, int] = {}
@@ -333,6 +335,137 @@ async def test_restart_resumes_from_ledger(tmp_path: Path) -> None:
     restarted.manage()
     sells = [o for o in broker.orders if o.side == OrderSide.SELL]
     assert len(sells) == 1  # baseline kept from ledger, not re-snapshotted with the bot's share
+
+
+class _LogRecorder:
+    """Stands in for `auto_trader.logger`: records (level, event, fields)."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict]] = []
+
+    def __getattr__(self, level: str):
+        def log(event: str, *args: object, **kw: object) -> None:
+            self.calls.append((level, event, kw))
+
+        return log
+
+    def errors(self, prefix: str) -> list[dict]:
+        return [kw for lvl, ev, kw in self.calls if lvl == "error" and ev.startswith(prefix)]
+
+
+@pytest.fixture
+def log(monkeypatch: pytest.MonkeyPatch) -> _LogRecorder:
+    rec = _LogRecorder()
+    monkeypatch.setattr(auto_trader, "logger", rec)
+    return rec
+
+
+_UNTRACKED = "auto_trader: LEDGER DAMAGED -- held above baseline with no restored entry"
+_SUSPENDED = "auto_trader: LEDGER DAMAGED -- exits suspended on a shared account"
+
+
+@pytest.mark.parametrize(
+    "bad_line",
+    [
+        '{"ts": "2026-09-14T09:59:00+09:00", "event": "entry_subm\n',  # cut mid-write
+        '{"ts": "2026-09-14T09:59:00+09:00", "event": "entry_submitted"}\n',  # no ticker
+    ],
+)
+@pytest.mark.parametrize("exclusive", [False, True])
+async def test_damaged_ledger_restores_around_the_bad_line_and_buys_nothing_new(
+    tmp_path: Path, bad_line: str, exclusive: bool, log: _LogRecorder
+) -> None:
+    """#19: the lost line may have been an order -- restore the rest, buy nothing new.
+
+    Exits run only on an exclusive (paper) book; on the shared live account a lost exit
+    or fill row could make the trader sell another program's share (A-02), so nothing
+    is sold and the position is reported instead.
+    """
+    broker, clock = FakeBroker(positions_exclusive=exclusive), Clock("10:00")
+    broker.positions["000660"] = 7  # user's own, in the baseline row
+    await _trader(tmp_path, broker, clock).enter(_signal("005930"))
+    broker.fill("0000001", "005930")
+    path = tmp_path / "ledger" / "2026-09-14.jsonl"
+    baseline_row, entry_row = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    path.write_text(baseline_row + bad_line + entry_row, encoding="utf-8")
+
+    restarted = _trader(tmp_path, broker, clock)
+    await restarted.enter(_signal("035420"))
+    assert len(broker.orders) == 1  # no new entry on a damaged ledger
+    assert restarted._state.unreadable_lines == [2]
+    assert "005930" in restarted._state.entries  # the row after the bad line was restored
+
+    clock.now = clock.now.replace(hour=15, minute=10)
+    restarted.manage()
+    sells = [(o.ticker, o.quantity) for o in broker.orders if o.side == OrderSide.SELL]
+    if exclusive:
+        assert sells == [("005930", 1)]
+        assert read_jsonl(path).rows[-1]["event"] == "exit_submitted"
+        assert log.errors(_SUSPENDED) == []
+    else:
+        assert sells == []
+        assert [e["positions"] for e in log.errors(_SUSPENDED)] == [{"005930": 1}]
+        assert restarted.report_leftovers() == {"005930": 1}
+        assert read_jsonl(path).rows[-1]["event"] == "overnight_positions"
+    assert log.errors(_UNTRACKED) == []  # 000660 is the user's baseline, not untracked
+
+
+async def test_restart_after_truncated_last_line_appends_readable_rows(tmp_path: Path) -> None:
+    """#19: a crash mid-write must not glue the next row onto the broken one."""
+    broker, clock = FakeBroker(positions_exclusive=True), Clock("10:00")
+    await _trader(tmp_path, broker, clock).enter(_signal("005930"))
+    broker.fill("0000001", "005930")
+    path = tmp_path / "ledger" / "2026-09-14.jsonl"
+    with path.open("a", encoding="utf-8") as f:
+        f.write('{"ts": "2026-09-14T10:01:00+09:00", "event": "ent')  # no newline
+
+    restarted = _trader(tmp_path, broker, clock)
+    clock.now = clock.now.replace(hour=15, minute=10)
+    restarted.manage()
+    assert [(o.ticker, o.side) for o in broker.orders][-1] == ("005930", OrderSide.SELL)
+
+    read = read_jsonl(path)
+    assert read.bad_lines == [3]
+    assert read.rows[-1]["event"] == "exit_submitted"
+
+    again = _trader(tmp_path, broker, clock)
+    clock.now = clock.now.replace(hour=10, minute=30)  # inside the entry window
+    await again.enter(_signal("035420"))  # same damaged day: still no new entries
+    assert sum(o.side == OrderSide.BUY for o in broker.orders) == 1
+
+
+@pytest.mark.parametrize("exclusive", [False, True])
+async def test_lost_entry_that_fills_later_is_reported_never_traded(
+    tmp_path: Path, exclusive: bool, log: _LogRecorder
+) -> None:
+    """#19 review: a lost ``entry_submitted`` row leaves its order outside every open-order
+    list (no TTL cancel) and outside ``entries`` (never sold). Holdings above baseline that
+    no restored entry explains are logged at ERROR, throttled, and at shutdown."""
+    broker, clock = FakeBroker(positions_exclusive=exclusive), Clock("10:00")
+    await _trader(tmp_path, broker, clock).enter(_signal("005930"))
+    path = tmp_path / "ledger" / "2026-09-14.jsonl"
+    baseline_row, _entry_row = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    path.write_text(
+        baseline_row + '{"ts": "2026-09-14T10:00:00+09:00", "event": "entry_s\n', encoding="utf-8"
+    )
+    broker.fill("0000001", "005930")  # the order the ledger lost fills later
+
+    restarted = _trader(tmp_path, broker, clock)
+    restarted.manage()
+    clock.advance(minutes=1)
+    restarted.manage()  # throttled
+    clock.advance(minutes=5)
+    restarted.manage()
+    assert [e["positions"] for e in log.errors(_UNTRACKED)] == [{"005930": 1}, {"005930": 1}]
+
+    clock.now = clock.now.replace(hour=15, minute=10)
+    restarted.manage()
+    assert [o for o in broker.orders if o.side == OrderSide.SELL] == []
+    assert broker.cancelled == []  # unknown to the ledger: never cancelled blind either
+
+    log.calls.clear()
+    assert restarted.report_leftovers() == {}  # nothing restored as ours
+    assert [e["positions"] for e in log.errors(_UNTRACKED)] == [{"005930": 1}]
 
 
 async def test_exit_is_not_blocked_by_kill_switch(

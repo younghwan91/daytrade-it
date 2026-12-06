@@ -24,6 +24,31 @@ def test_judgment_log_appends_and_dedups_across_restart(tmp_path: Path) -> None:
     assert len((tmp_path / "2026-09-14.jsonl").read_text(encoding="utf-8").splitlines()) == 1
 
 
+def test_judgment_log_skips_a_broken_line_and_appends_after_a_truncated_one(
+    tmp_path: Path,
+) -> None:
+    """#19: one bad line used to raise on every restart (5 s loop until 15:30)."""
+    path = tmp_path / "2026-09-14.jsonl"
+    path.write_text(
+        '{"key": "a|005930", "v2": null}\n'
+        '{"key": "b|0006\n'  # cut mid-write
+        "[1, 2]\n"  # valid JSON, not a row
+        '{"v2": null}\n'  # no key
+        '{"key": "c|035420", "v2": null}\n'
+        '{"key": "d|0005',  # truncated last line, no newline
+        encoding="utf-8",
+    )
+    log = JudgmentLog(tmp_path, dt.date(2026, 9, 14))
+    assert log.seen("a|005930") and log.seen("c|035420")
+    assert not log.seen("b|000660")
+
+    log.append("e|051910", {"v2": {"score": 0.3}, "v4_shadow": None})
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert lines[-2] == '{"key": "d|0005'  # the broken row stays alone on its line
+    assert lines[-1].startswith('{"key": "e|051910"')
+    assert JudgmentLog(tmp_path, dt.date(2026, 9, 14)).seen("e|051910")
+
+
 async def test_enter_batch_enters_by_surprise_and_survives_a_failure() -> None:
     import datetime as dt
 
@@ -335,6 +360,101 @@ async def test_scoring_failure_stop_file_is_live_only_in_live_mode(
 
     assert live_stop.exists() is (not paper)
     assert paper_stop.exists() is paper
+
+
+async def test_transient_retry_counts_toward_the_failure_stop_once_per_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #18: a 529 that recovers on retry is not a scoring failure; one that
+    exhausts the retries is one failure, not one per HTTP attempt."""
+    import json
+    from uuid import uuid4
+
+    import httpx
+    import news_signal_poller
+
+    from daytrade_it.domain.entities.news import NewsArticle
+    from daytrade_it.domain.value_objects import Ticker
+    from daytrade_it.infrastructure.external.anthropic_client import AnthropicClient
+    from daytrade_it.infrastructure.external.quant_airflow_db_client import StockInfo
+
+    monkeypatch.setattr(news_signal_poller, "KILL_SWITCH_PATH", tmp_path / "live_STOP")
+    monkeypatch.setattr(news_signal_poller, "PAPER_KILL_SWITCH_PATH", tmp_path / "paper_STOP")
+    monkeypatch.setattr(
+        news_signal_poller, "_pin_for_tick_collection", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(news_signal_poller, "_scoring_failures", 0)
+
+    neutral = {
+        "subject": "main",
+        "reports_price_move": False,
+        "material_type": "수주",
+        "persistence": "one_off",
+        "specificity": 1,
+        "freshness": "new",
+        "surprise": 0,
+        "sentiment_direction": 0,
+        "sentiment_strength": 0,
+        "scale_vs_size": "unknown",
+    }
+    replies = [529, 200, 529, 529, 529]
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        status = replies.pop(0)
+        calls.append(status)
+        if status == 200:
+            text = json.dumps(neutral, ensure_ascii=False)
+            return httpx.Response(200, json={"content": [{"type": "text", "text": text}]})
+        return httpx.Response(status, json={"type": "error"})
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    claude = AnthropicClient(api_key="test-key", sleep=no_sleep)
+    await claude.close()
+    claude._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    ticker = Ticker(value="005930")
+    judgments = JudgmentLog(tmp_path / "j", dt.date(2026, 9, 17))
+
+    async def judge_one() -> None:
+        article = NewsArticle(
+            id=uuid4(),
+            title="삼성전자 공급계약",
+            content="본문",
+            source="toss",
+            url="https://example.invalid/1",
+            published_at=dt.datetime.now(dt.UTC),
+            tickers=[ticker],
+        )
+        await news_signal_poller.process_pair(
+            article,
+            ticker,
+            StockInfo(code="005930", name="삼성전자"),
+            claude=claude,
+            broker=object(),
+            db_client=object(),
+            gen=object(),
+            db=object(),
+            expires_at=dt.datetime.now(dt.UTC),
+            trader=None,
+            judgments=judgments,
+            full_body_text=None,
+            paper_seen=set(),
+        )
+
+    async with claude:
+        await judge_one()  # 529 -> 200
+        assert calls == [529, 200]
+        assert news_signal_poller._scoring_failures == 0
+
+        await judge_one()  # 529 x3, retries exhausted
+        assert calls == [529, 200, 529, 529, 529]
+        assert news_signal_poller._scoring_failures == 1
+
+    assert not (tmp_path / "paper_STOP").exists()
+    assert not (tmp_path / "live_STOP").exists()
 
 
 def test_paper_lock_is_separate_and_repo_anchored() -> None:
