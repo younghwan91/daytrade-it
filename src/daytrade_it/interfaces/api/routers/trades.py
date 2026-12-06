@@ -47,6 +47,8 @@ class TradeResponse(BaseModel):
     updated_at: datetime
 
     class Config:
+        """Pydantic config: allow construction from ORM/entity attributes."""
+
         from_attributes = True
 
 
@@ -152,6 +154,21 @@ async def list_trades(
     - ticker: Filter by stock ticker symbol
     - status: Filter by trade status
     - date_from/date_to: Filter by date range
+
+    Placeholder: no query is run yet; always returns an empty page.
+
+    Args:
+        db: Async DB session, or None when the database is not configured (unused).
+        current_user: Authenticated user (mock placeholder; unused).
+        ticker: Six-digit KRX code filter (unused).
+        status: Trade status filter (unused).
+        date_from: Range start (unused).
+        date_to: Range end (unused).
+        page: Page number (1-indexed).
+        page_size: Items per page (1-100).
+
+    Returns:
+        An empty paginated response for the requested page.
     """
     # TODO: Implement actual database query
     return PaginatedResponse.create(
@@ -194,6 +211,18 @@ async def get_trade_summary(
     - Total and net P&L
     - Average win/loss amounts
     - Profit factor
+
+    Placeholder: no aggregation is implemented; counts and amounts are 0, averages None.
+
+    Args:
+        db: Async DB session, or None when the database is not configured (unused).
+        current_user: Authenticated user (mock placeholder; unused).
+        date_from: Period start; echoed as ``period_start``.
+        date_to: Period end; echoed as ``period_end``.
+        ticker: Six-digit KRX code filter (unused).
+
+    Returns:
+        Trade summary for the requested period.
     """
     # TODO: Implement actual database aggregation
     return TradeSummary(
@@ -225,7 +254,21 @@ async def get_trade(
     db: DbSessionDep,
     current_user: CurrentUserDep,
 ) -> TradeResponse:
-    """Get a specific trade by ID."""
+    """Get a specific trade by ID.
+
+    Placeholder: no lookup is implemented, so every ID is reported as not found.
+
+    Args:
+        trade_id: Trade UUID.
+        db: Async DB session, or None when the database is not configured (unused).
+        current_user: Authenticated user (mock placeholder; unused).
+
+    Returns:
+        Never returns; see Raises.
+
+    Raises:
+        HTTPException: Always, with status 404.
+    """
     # TODO: Implement actual database lookup
     raise HTTPException(status_code=404, detail=f"Trade {trade_id} not found")
 
@@ -247,6 +290,20 @@ async def create_trade(
 
     This creates a new trade linked to the specified signal
     and submits it for execution.
+
+    Placeholder: signal lookup is not implemented, so every signal is reported as not found.
+
+    Args:
+        request: Signal ID, share quantity and optional limit price (KRW).
+        db: Async DB session, or None when the database is not configured (unused).
+        current_user: Authenticated user (mock placeholder; unused).
+        correlation_id: Request correlation ID set by middleware (unused).
+
+    Returns:
+        Never returns; see Raises.
+
+    Raises:
+        HTTPException: Always, with status 404.
     """
 
     # TODO: Lookup the signal to get ticker and direction

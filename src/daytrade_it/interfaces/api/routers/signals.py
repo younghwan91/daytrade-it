@@ -45,6 +45,8 @@ class SignalResponse(BaseModel):
     updated_at: datetime
 
     class Config:
+        """Pydantic config: allow construction from ORM/entity attributes."""
+
         from_attributes = True
 
 
@@ -135,6 +137,20 @@ async def list_signals(
     - ticker: Filter by stock ticker symbol
     - min_confidence: Minimum confidence threshold
     - direction: Filter by BUY or SELL direction
+
+    Placeholder: no query is run yet; always returns an empty page.
+
+    Args:
+        db: Async DB session, or None when the database is not configured (unused).
+        current_user: Authenticated user (mock placeholder; unused).
+        ticker: Six-digit KRX code filter (unused).
+        min_confidence: Minimum confidence 0.0-1.0 (unused).
+        direction: BUY/SELL filter (unused).
+        page: Page number (1-indexed).
+        page_size: Items per page (1-100).
+
+    Returns:
+        An empty paginated response for the requested page.
     """
     # TODO: Implement actual database query
     # This is a placeholder that returns empty results
@@ -157,7 +173,21 @@ async def get_signal(
     db: DbSessionDep,
     current_user: CurrentUserDep,
 ) -> SignalResponse:
-    """Get a specific trading signal by ID."""
+    """Get a specific trading signal by ID.
+
+    Placeholder: no lookup is implemented, so every ID is reported as not found.
+
+    Args:
+        signal_id: Signal UUID.
+        db: Async DB session, or None when the database is not configured (unused).
+        current_user: Authenticated user (mock placeholder; unused).
+
+    Returns:
+        Never returns; see Raises.
+
+    Raises:
+        HTTPException: Always, with status 404.
+    """
     # TODO: Implement actual database lookup
     raise HTTPException(status_code=404, detail=f"Signal {signal_id} not found")
 
@@ -179,6 +209,17 @@ async def create_signal(
 
     This allows users to manually create trading signals
     outside of automated analysis pipelines.
+
+    The signal entity is built and returned but not persisted yet.
+
+    Args:
+        request: Signal fields; the ticker is upper-cased before validation.
+        db: Async DB session, or None when the database is not configured (unused).
+        current_user: Authenticated user (mock placeholder; unused).
+        correlation_id: Request correlation ID set by middleware (unused).
+
+    Returns:
+        The newly built signal.
     """
 
     from daytrade_it.domain.entities.signal import TradingSignal
@@ -235,6 +276,19 @@ async def delete_signal(
 
     This removes the signal from the active signal list
     and prevents any further trade execution based on it.
+
+    Placeholder: no deletion is implemented, so every ID is reported as not found.
+
+    Args:
+        signal_id: Signal UUID.
+        db: Async DB session, or None when the database is not configured (unused).
+        current_user: Authenticated user (mock placeholder; unused).
+
+    Returns:
+        Never returns; see Raises.
+
+    Raises:
+        HTTPException: Always, with status 404.
     """
     # TODO: Implement actual database deletion
     # For now, we'll just verify the signal exists (placeholder)

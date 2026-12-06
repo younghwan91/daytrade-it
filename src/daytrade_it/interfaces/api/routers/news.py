@@ -52,6 +52,8 @@ class NewsArticleResponse(BaseModel):
     updated_at: datetime
 
     class Config:
+        """Pydantic config: allow construction from ORM/entity attributes."""
+
         from_attributes = True
 
 
@@ -142,6 +144,21 @@ async def list_news(
     - hours: Retrieve news from the last N hours
     - sentiment: Filter by sentiment label (BULLISH/BEARISH/NEUTRAL)
     - analyzed_only: Only return articles that have been analyzed
+
+    Placeholder: no query is run yet; always returns an empty page.
+
+    Args:
+        db: Async DB session, or None when the database is not configured (unused).
+        current_user: Authenticated user (mock placeholder; unused).
+        ticker: Six-digit KRX code filter (unused).
+        hours: Look-back window in hours, 1-720 (unused).
+        sentiment: Sentiment label filter (unused).
+        analyzed_only: Whether to return only analyzed articles (unused).
+        page: Page number (1-indexed).
+        page_size: Items per page (1-100).
+
+    Returns:
+        An empty paginated response for the requested page.
     """
     # TODO: Implement actual database query
     return PaginatedResponse.create(
@@ -163,7 +180,21 @@ async def get_news_article(
     db: DbSessionDep,
     current_user: CurrentUserDep,
 ) -> NewsArticleResponse:
-    """Get a specific news article by ID."""
+    """Get a specific news article by ID.
+
+    Placeholder: no lookup is implemented, so every ID is reported as not found.
+
+    Args:
+        article_id: Article UUID.
+        db: Async DB session, or None when the database is not configured (unused).
+        current_user: Authenticated user (mock placeholder; unused).
+
+    Returns:
+        Never returns; see Raises.
+
+    Raises:
+        HTTPException: Always, with status 404.
+    """
     # TODO: Implement actual database lookup
     raise HTTPException(status_code=404, detail=f"News article {article_id} not found")
 
@@ -188,6 +219,20 @@ async def analyze_news(
 
     The analysis runs asynchronously and updates the
     sentiment and analysis_result fields of each article.
+
+    Placeholder: after ticker validation no analysis runs; all counts are 0.
+
+    Args:
+        request: Ticker, look-back hours (1-168) and the force-reanalyze flag.
+        db: Async DB session, or None when the database is not configured (unused).
+        current_user: Authenticated user (mock placeholder; unused).
+        correlation_id: Request correlation ID set by middleware (unused).
+
+    Returns:
+        Analysis summary with zero counts and an explanatory message.
+
+    Raises:
+        HTTPException: 400 when the ticker is not a valid KRX code.
     """
     # Validate ticker format (KRX 6-digit numeric code, e.g. "005930")
     try:

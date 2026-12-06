@@ -22,9 +22,16 @@ def analyze(
     include_technicals: bool = typer.Option(
         True, "--technicals/--no-technicals", help="Include technical analysis"
     ),
-):
+) -> None:
     """
     Analyze a stock ticker with news and technical data.
+
+    Placeholder: only echoes the chosen options.
+
+    Args:
+        ticker: Ticker to analyze; echoed upper-cased.
+        include_news: Whether news analysis is enabled.
+        include_technicals: Whether technical analysis is enabled.
     """
     typer.echo(f"🔍 Analyzing {ticker.upper()}...")
     typer.echo(f"   News analysis: {'enabled' if include_news else 'disabled'}")
@@ -40,9 +47,16 @@ def signals(
     ),
     ticker: str | None = typer.Option(None, "--ticker", "-t", help="Filter by ticker"),
     limit: int = typer.Option(10, "--limit", "-l", help="Maximum number of signals to show"),
-):
+) -> None:
     """
     Get current trading signals.
+
+    Placeholder: echoes the filters and reports no active signals.
+
+    Args:
+        min_confidence: Minimum confidence threshold.
+        ticker: Optional ticker filter; echoed upper-cased.
+        limit: Maximum number of signals to show (currently unused).
     """
     typer.echo(f"📊 Fetching signals (min confidence: {min_confidence})...")
     if ticker:
@@ -57,9 +71,20 @@ def backtest(
     start: str = typer.Option(..., "--start", help="Start date (YYYY-MM-DD)"),
     end: str = typer.Option(..., "--end", help="End date (YYYY-MM-DD)"),
     initial_capital: float = typer.Option(100000, "--capital", "-c", help="Initial capital"),
-):
+) -> None:
     """
     Run a backtest on a strategy.
+
+    Placeholder: checks the backtest host guard, then echoes the parameters.
+
+    Args:
+        strategy: Strategy name to backtest.
+        start: Start date (YYYY-MM-DD).
+        end: End date (YYYY-MM-DD).
+        initial_capital: Initial capital.
+
+    Raises:
+        typer.Exit: With code 1 when this machine is not an allowed backtest host.
     """
     try:
         require_backtest_host()
@@ -78,9 +103,15 @@ def backtest(
 def trade(
     paper: bool = typer.Option(True, "--paper/--live", help="Use paper trading"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Simulate without executing"),
-):
+) -> None:
     """
     Start real-time trading.
+
+    Placeholder: echoes the mode only; no orders are placed.
+
+    Args:
+        paper: Paper trading when True, live when False.
+        dry_run: Whether to simulate without executing.
     """
     mode = "paper" if paper else "LIVE"
     typer.echo(f"🚀 Starting {mode} trading...")
@@ -91,7 +122,7 @@ def trade(
 
 
 @app.command()
-def portfolio():
+def portfolio() -> None:
     """
     Show current portfolio and positions.
     """
@@ -102,7 +133,7 @@ def portfolio():
 
 
 @app.command()
-def status():
+def status() -> None:
     """
     Show system status and health.
     """
@@ -115,7 +146,7 @@ def status():
 
 
 @app.command()
-def version():
+def version() -> None:
     """
     Show version information.
     """

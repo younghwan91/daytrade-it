@@ -95,7 +95,18 @@ class PaginatedResponse(BaseModel, Generic[T]):  # noqa: UP046
         page: int,
         page_size: int,
     ) -> PaginatedResponse[T]:
-        """Factory method to create a paginated response."""
+        """Factory method to create a paginated response.
+
+        Args:
+            items: Items on the current page.
+            total: Total number of items across all pages.
+            page: Current page number (1-indexed).
+            page_size: Number of items per page.
+
+        Returns:
+            Response with ``total_pages`` (ceil of ``total / page_size``, 0 when ``total`` is 0)
+            and the ``has_next`` / ``has_previous`` flags filled in.
+        """
         total_pages = (total + page_size - 1) // page_size if total > 0 else 0
         return cls(
             items=items,

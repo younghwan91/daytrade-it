@@ -43,6 +43,8 @@ class PositionResponse(BaseModel):
     updated_at: datetime
 
     class Config:
+        """Pydantic config: allow construction from ORM/entity attributes."""
+
         from_attributes = True
 
 
@@ -175,6 +177,12 @@ async def get_portfolio_overview(
 ) -> PortfolioOverview:
     """Get portfolio overview.
 
+    Placeholder: no calculation is implemented; every amount is 0 and ``updated_at`` is now (UTC).
+
+    Args:
+        db: Async DB session, or None when the database is not configured (unused).
+        current_user: Authenticated user (mock placeholder; unused).
+
     Returns:
     - Total portfolio value and cash balance
     - Positions value and counts
@@ -230,6 +238,19 @@ async def list_positions(
     Filters:
     - ticker: Filter by stock ticker symbol
     - side: Filter by position side (long/short)
+
+    Placeholder: no query is run yet; always returns an empty page.
+
+    Args:
+        db: Async DB session, or None when the database is not configured (unused).
+        current_user: Authenticated user (mock placeholder; unused).
+        ticker: Six-digit KRX code filter (unused).
+        side: ``long`` or ``short`` filter (unused).
+        page: Page number (1-indexed).
+        page_size: Items per page (1-100).
+
+    Returns:
+        An empty paginated response for the requested page.
     """
     # TODO: Implement actual database query
     return PaginatedResponse.create(
@@ -271,6 +292,18 @@ async def get_performance_metrics(
     - Risk metrics (Sharpe, Sortino, volatility, beta, alpha)
     - Drawdown analysis
     - Win rate and profit factor
+
+    Placeholder: total return is 0 and every other metric is None.
+
+    Args:
+        db: Async DB session, or None when the database is not configured (unused).
+        current_user: Authenticated user (mock placeholder; unused).
+        date_from: Period start; echoed as ``period_start``.
+        date_to: Period end; echoed as ``period_end``.
+        benchmark: Six-digit KRX benchmark code (unused).
+
+    Returns:
+        Performance metrics for the requested period.
     """
     # TODO: Implement actual performance calculation
     return PerformanceMetrics(
@@ -312,6 +345,21 @@ async def close_position(
 
     If quantity is not specified, closes the entire position.
     If quantity is specified, partially closes the position.
+
+    Placeholder: after ticker validation, every ticker is reported as having no open position.
+
+    Args:
+        ticker: Six-digit KRX code from the path.
+        request: Optional quantity and limit price.
+        db: Async DB session, or None when the database is not configured (unused).
+        current_user: Authenticated user (mock placeholder; unused).
+        correlation_id: Request correlation ID set by middleware (unused).
+
+    Returns:
+        Never returns; see Raises.
+
+    Raises:
+        HTTPException: 400 when the ticker is not a valid KRX code, otherwise 404.
     """
     # Validate ticker format (KRX 6-digit numeric code, e.g. "005930")
     try:
