@@ -467,7 +467,6 @@ from gpt_quant_v2.interfaces.mcp.tools import MCPToolContext
 
 # Create context with dependencies
 context = MCPToolContext(
-    tiingo_client=tiingo_client,
     openai_client=openai_client,
     broker=broker_instance,
     signal_repository=signal_repo,

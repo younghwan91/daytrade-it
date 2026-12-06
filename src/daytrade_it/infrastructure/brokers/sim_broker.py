@@ -49,6 +49,15 @@ from daytrade_it.shared.errors.exceptions import BrokerError, OrderNotFoundError
 
 
 class SimBroker(BrokerInterface):
+    """Replay broker that fills LIMIT orders against recorded minute bars.
+
+    See the module docstring for the fill, lock and cash rules.
+
+    Attributes:
+        fills: One dict per fill (ts, ticker, side, qty, price, order_id, limit, resting).
+        rejections: Resting BUYs cancelled at fill time for lack of cash.
+    """
+
     def __init__(
         self,
         bars: dict[str, list[MinuteBar]],
@@ -57,6 +66,16 @@ class SimBroker(BrokerInterface):
         cash: Decimal = Decimal("1100000"),
         limit_base: dict[str, Decimal] | None = None,
     ) -> None:
+        """Index the session's bars and start with `cash` as deposit and balance.
+
+        Args:
+            bars: Minute bars per ticker (KST naive `ts`); sorted here.
+            prev_close: Previous close per ticker (KRW), the price-limit base
+                when `limit_base` has no entry.
+            clock: Returns the replay's current time.
+            cash: Starting deposit and running balance (KRW).
+            limit_base: Price-limit base per ticker, overriding `prev_close`.
+        """
         self._bars = {t: sorted(b, key=lambda x: x.ts) for t, b in bars.items()}
         self._ts = {t: [b.ts for b in bs] for t, bs in self._bars.items()}
         self._by_minute = {t: {b.ts: b for b in bs} for t, bs in self._bars.items()}
@@ -78,16 +97,46 @@ class SimBroker(BrokerInterface):
     # -- time --------------------------------------------------------------
 
     def _minute(self) -> dt.datetime:
+        """Return the clock's current minute.
+
+        Returns:
+            Current time truncated to the minute, tz-naive (bar clock).
+        """
         return self._clock().replace(tzinfo=None, second=0, microsecond=0)
 
     def _bar_at(self, ticker: str, minute: dt.datetime) -> MinuteBar | None:
+        """Look up the bar for one ticker and minute.
+
+        Args:
+            ticker: Six-digit KRX code.
+            minute: Bar minute, tz-naive.
+
+        Returns:
+            The bar, or None if the ticker has no bar at that minute.
+        """
         return self._by_minute.get(ticker, {}).get(minute)
 
     def _done(self, ticker: str, minute: dt.datetime) -> list[MinuteBar]:
-        """Bars whose minute ended at or before `minute` starts."""
+        """Bars whose minute ended at or before `minute` starts.
+
+        Args:
+            ticker: Six-digit KRX code.
+            minute: Current minute, tz-naive.
+
+        Returns:
+            Completed bars, oldest first.
+        """
         return self._bars.get(ticker, [])[: bisect.bisect_left(self._ts.get(ticker, []), minute)]
 
     def _limits(self, ticker: str) -> tuple[Decimal, Decimal] | None:
+        """Compute the day's price limits from `limit_base` or `prev_close`.
+
+        Args:
+            ticker: Six-digit KRX code.
+
+        Returns:
+            (upper limit, lower limit) in KRW, or None without a base price.
+        """
         prev = self._limit_base.get(ticker) or self._prev_close.get(ticker)
         if not prev:
             return None
@@ -98,6 +147,13 @@ class SimBroker(BrokerInterface):
         """Quote-time lock: this minute's open sits at the price limit.
 
         Only the open is known during the minute; its high/low are not.
+
+        Args:
+            ticker: Six-digit KRX code.
+            bar: The current minute's bar.
+
+        Returns:
+            (at upper limit, at lower limit); both False without limits.
         """
         lim = self._limits(ticker)
         if lim is None:
@@ -105,13 +161,29 @@ class SimBroker(BrokerInterface):
         return bar.open >= lim[0], bar.open <= lim[1]
 
     def _bar_locked(self, ticker: str, bar: MinuteBar) -> tuple[bool, bool]:
-        """Completed-bar lock for resting fills: pinned (high == low) at the limit."""
+        """Completed-bar lock for resting fills: pinned (high == low) at the limit.
+
+        Args:
+            ticker: Six-digit KRX code.
+            bar: A completed bar.
+
+        Returns:
+            (locked at upper limit, locked at lower limit).
+        """
         lim = self._limits(ticker)
         if lim is None or bar.high != bar.low:
             return False, False
         return bar.open >= lim[0], bar.open <= lim[1]
 
     def _mark(self, ticker: str) -> Decimal | None:
+        """Price the broker quotes now for marking positions.
+
+        Args:
+            ticker: Six-digit KRX code.
+
+        Returns:
+            This minute's open, else the last completed close, else None.
+        """
         minute = self._minute()
         bar = self._bar_at(ticker, minute)
         if bar is not None:
@@ -124,6 +196,14 @@ class SimBroker(BrokerInterface):
     def _fill(
         self, oid: str, price: Decimal, ts: dt.datetime | None = None, *, resting: bool = False
     ) -> None:
+        """Fill an open order: move holdings, average price and running cash.
+
+        Args:
+            oid: Open order id.
+            price: Fill price per share (KRW).
+            ts: Fill time; None uses the clock.
+            resting: True when a resting order filled on a later bar.
+        """
         o = self._open.pop(oid)
         t, qty = o["ticker"], o["qty"]
         if o["side"] == OrderSide.BUY:
@@ -148,6 +228,13 @@ class SimBroker(BrokerInterface):
         )
 
     def _sync(self) -> None:
+        """Settle resting orders against bars completed before the current minute.
+
+        A BUY fills at min(limit, open) once a bar's low reaches the limit, unless
+        the bar is locked at the upper limit; a fill that exceeds running cash
+        cancels the order and records a rejection. A SELL fills at
+        max(limit, open) once the high reaches the limit, unless locked down.
+        """
         minute = self._minute()
         for oid, o in list(self._open.items()):
             t = o["ticker"]
@@ -179,21 +266,47 @@ class SimBroker(BrokerInterface):
                     break
 
     def has_bars(self, ticker: str) -> bool:
+        """Report whether the session has any bars for a ticker.
+
+        Args:
+            ticker: Six-digit KRX code.
+
+        Returns:
+            True if at least one bar was loaded.
+        """
         return bool(self._bars.get(ticker))
 
     # -- BrokerInterface ---------------------------------------------------
 
     def connect(self) -> bool:
+        """Do nothing; the replay broker is always connected.
+
+        Returns:
+            Always True.
+        """
         return True
 
     def disconnect(self) -> None:
+        """Do nothing; there is no connection to close."""
         return None
 
     @property
     def is_connected(self) -> bool:
+        """Report the connection state.
+
+        Returns:
+            Always True.
+        """
         return True
 
     def get_account(self) -> Account:
+        """Settle resting orders, then report deposit, balance and equity.
+
+        Returns:
+            Account whose cash is the day's starting deposit, buying power the
+            running balance, and equity the balance plus held shares at `_mark`
+            (average price when unmarked).
+        """
         self._sync()
         value = sum(
             (Decimal(q) * (self._mark(t) or self._avg[t]) for t, q in self._held.items() if q > 0),
@@ -207,6 +320,12 @@ class SimBroker(BrokerInterface):
         )
 
     def get_positions(self) -> list[Position]:
+        """Settle resting orders, then list long holdings.
+
+        Returns:
+            Positions with positive quantity, marked at `_mark` (average price
+            when unmarked).
+        """
         self._sync()
         return [
             Position(
@@ -220,6 +339,17 @@ class SimBroker(BrokerInterface):
         ]
 
     def get_quote(self, ticker: str) -> Quote:
+        """Quote this minute's open as ask with a one-tick-lower bid.
+
+        Without a bar this minute the last completed close is used. A side is
+        0 when the open sits at that side's price limit.
+
+        Args:
+            ticker: Six-digit KRX code.
+
+        Returns:
+            Quote in KRW; bid and ask both 0 before the ticker's first bar.
+        """
         self._sync()
         minute = self._minute()
         bar = self._bar_at(ticker, minute)
@@ -240,6 +370,19 @@ class SimBroker(BrokerInterface):
         )
 
     def place_order(self, order: Order) -> OrderResult:
+        """Place a limit order; fill it at once at the quote if marketable.
+
+        Args:
+            order: Order with a limit price.
+
+        Returns:
+            OrderResult that is FILLED (marketable) or SUBMITTED (resting).
+
+        Raises:
+            BrokerError: If the order has no limit price, a SELL exceeds holdings
+                not already reserved by open SELLs, or a marketable BUY exceeds
+                the running cash balance.
+        """
         self._sync()
         if order.limit_price is None:
             raise BrokerError("SimBroker takes LIMIT orders only", broker_name="sim")
@@ -295,10 +438,29 @@ class SimBroker(BrokerInterface):
         )
 
     def cancel_order(self, order_id: str) -> bool:
+        """Settle resting orders, then cancel the order if still open.
+
+        Args:
+            order_id: Sim order id ("S0000001").
+
+        Returns:
+            True if the order was open and is now removed.
+        """
         self._sync()
         return self._open.pop(order_id, None) is not None
 
     def get_order_status(self, order_id: str) -> OrderStatus:
+        """Settle resting orders, then report an open order.
+
+        Args:
+            order_id: Sim order id ("S0000001").
+
+        Returns:
+            SUBMITTED status with the full quantity remaining.
+
+        Raises:
+            OrderNotFoundError: If the order is not open (filled, cancelled or unknown).
+        """
         self._sync()
         o = self._open.get(order_id)
         if o is None:
@@ -315,5 +477,14 @@ class SimBroker(BrokerInterface):
         ticker: str,
         day: dt.date | None = None,  # noqa: ARG002 -- interface parity with BrokerInterface
     ) -> list[MinuteBar]:
+        """Return the bars completed before the current minute.
+
+        Args:
+            ticker: Six-digit KRX code.
+            day: Ignored; the replay holds one session.
+
+        Returns:
+            Completed bars, oldest first; the current minute is hidden.
+        """
         self._sync()
         return list(self._done(ticker, self._minute()))

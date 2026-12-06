@@ -17,7 +17,6 @@ from daytrade_it.domain.services.risk_manager import (
 )
 from daytrade_it.domain.services.signal_generator import SignalConfig, SignalGenerator
 from daytrade_it.domain.services.tick_size import KRX_LOT_SIZE, round_to_tick, tick_size_for
-from daytrade_it.domain.services.trading_strategy import NewsBasedStrategy, StrategyConfig
 
 __all__ = [
     # Risk Gate
@@ -40,7 +39,4 @@ __all__ = [
     "KRX_LOT_SIZE",
     "round_to_tick",
     "tick_size_for",
-    # Trading Strategy
-    "NewsBasedStrategy",
-    "StrategyConfig",
 ]

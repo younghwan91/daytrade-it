@@ -27,12 +27,29 @@ class NewsRepository(BaseRepository[NewsArticle, NewsArticleModel]):
 
     @property
     def _model_class(self) -> type[NewsArticleModel]:
+        """ORM model class this repository maps."""
         return NewsArticleModel
 
     def _to_entity(self, model: NewsArticleModel) -> NewsArticle:
+        """Convert ORM model to domain entity.
+
+        Args:
+            model: ORM row.
+
+        Returns:
+            The domain ``NewsArticle``.
+        """
         return model.to_entity()
 
     def _from_entity(self, entity: NewsArticle) -> NewsArticleModel:
+        """Convert domain entity to ORM model.
+
+        Args:
+            entity: Domain ``NewsArticle``.
+
+        Returns:
+            A new, unattached ``NewsArticleModel``.
+        """
         return NewsArticleModel.from_entity(entity)
 
     async def find_by_ticker(
@@ -139,12 +156,29 @@ class SignalRepository(BaseRepository[TradingSignal, TradingSignalModel]):
 
     @property
     def _model_class(self) -> type[TradingSignalModel]:
+        """ORM model class this repository maps."""
         return TradingSignalModel
 
     def _to_entity(self, model: TradingSignalModel) -> TradingSignal:
+        """Convert ORM model to domain entity.
+
+        Args:
+            model: ORM row.
+
+        Returns:
+            The domain ``TradingSignal``.
+        """
         return model.to_entity()
 
     def _from_entity(self, entity: TradingSignal) -> TradingSignalModel:
+        """Convert domain entity to ORM model.
+
+        Args:
+            entity: Domain ``TradingSignal``.
+
+        Returns:
+            A new, unattached ``TradingSignalModel``.
+        """
         return TradingSignalModel.from_entity(entity)
 
     async def find_active(
@@ -256,12 +290,29 @@ class TradeRepository(BaseRepository[Trade, TradeModel]):
 
     @property
     def _model_class(self) -> type[TradeModel]:
+        """ORM model class this repository maps."""
         return TradeModel
 
     def _to_entity(self, model: TradeModel) -> Trade:
+        """Convert ORM model to domain entity.
+
+        Args:
+            model: ORM row.
+
+        Returns:
+            The domain ``Trade``.
+        """
         return model.to_entity()
 
     def _from_entity(self, entity: Trade) -> TradeModel:
+        """Convert domain entity to ORM model.
+
+        Args:
+            entity: Domain ``Trade``.
+
+        Returns:
+            A new, unattached ``TradeModel``.
+        """
         return TradeModel.from_entity(entity)
 
     async def find_by_date_range(
@@ -417,12 +468,29 @@ class PositionRepository(BaseRepository[Position, PositionModel]):
 
     @property
     def _model_class(self) -> type[PositionModel]:
+        """ORM model class this repository maps."""
         return PositionModel
 
     def _to_entity(self, model: PositionModel) -> Position:
+        """Convert ORM model to domain entity.
+
+        Args:
+            model: ORM row.
+
+        Returns:
+            The domain ``Position``.
+        """
         return model.to_entity()
 
     def _from_entity(self, entity: Position) -> PositionModel:
+        """Convert domain entity to ORM model.
+
+        Args:
+            entity: Domain ``Position``.
+
+        Returns:
+            A new, unattached ``PositionModel``.
+        """
         return PositionModel.from_entity(entity)
 
     async def find_by_ticker(self, ticker: Ticker | str) -> Position | None:
@@ -541,7 +609,11 @@ class PriceBarRepository:
     """Repository for PriceBar time-series data."""
 
     def __init__(self, session: Any) -> None:
-        """Initialize repository with database session."""
+        """Initialize repository with database session.
+
+        Args:
+            session: Async SQLAlchemy session (``UnitOfWork`` passes its ``AsyncSession``).
+        """
         self._session = session
 
     async def get_bars(

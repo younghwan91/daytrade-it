@@ -24,6 +24,14 @@ class PaginationResult[TEntity]:
         page: int,
         page_size: int,
     ) -> None:
+        """Hold one page of results.
+
+        Args:
+            items: Entities on this page.
+            total: Total matching entities across all pages.
+            page: Page number (1-indexed).
+            page_size: Maximum items per page.
+        """
         self.items = items
         self.total = total
         self.page = page
@@ -73,12 +81,26 @@ class BaseRepository[TEntity, TModel: Base](ABC):
 
     @abstractmethod
     def _to_entity(self, model: TModel) -> TEntity:
-        """Convert ORM model to domain entity."""
+        """Convert ORM model to domain entity.
+
+        Args:
+            model: ORM row.
+
+        Returns:
+            The domain entity.
+        """
         ...
 
     @abstractmethod
     def _from_entity(self, entity: TEntity) -> TModel:
-        """Convert domain entity to ORM model."""
+        """Convert domain entity to ORM model.
+
+        Args:
+            entity: Domain entity.
+
+        Returns:
+            A new (unattached) ORM model instance.
+        """
         ...
 
     async def get_by_id(self, entity_id: UUID) -> TEntity | None:

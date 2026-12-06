@@ -34,6 +34,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     Initializes database and Redis connections on startup,
     and cleans them up on shutdown.
+
+    A failed database or Redis connection is logged as a warning and leaves the
+    corresponding ``app.state`` attribute as ``None``; startup continues.
+
+    Args:
+        app: FastAPI application whose ``state`` receives ``db_engine``,
+            ``db_session_factory`` and ``redis``.
+
+    Yields:
+        Nothing; control returns to FastAPI while the app serves requests.
     """
     settings = get_settings()
     await logger.ainfo("Starting GPT Quant API", environment=settings.env.value)
@@ -210,7 +220,16 @@ For API support, please open an issue on our GitHub repository.
         description="Check the health status of the API and its dependencies.",
     )
     async def health_check(request: Request) -> HealthResponse:
-        """Check API health and dependency status."""
+        """Check API health and dependency status.
+
+        Args:
+            request: Incoming request; its ``app.state`` holds the DB session factory and Redis
+                client.
+
+        Returns:
+            Health payload. ``status`` is always ``"healthy"``; ``database`` and ``redis`` are
+            ``"connected"``, ``"disconnected"`` (not configured) or ``"error"`` (probe failed).
+        """
         db_status = "disconnected"
         redis_status = "disconnected"
 
@@ -245,14 +264,26 @@ For API support, please open an issue on our GitHub repository.
 
 
 def _register_exception_handlers(app: FastAPI) -> None:
-    """Register exception handlers for GptQuantError hierarchy."""
+    """Register exception handlers for GptQuantError hierarchy.
+
+    Args:
+        app: FastAPI application to attach the handlers to.
+    """
 
     @app.exception_handler(ValidationError)
     async def validation_error_handler(
         request: Request,
         exc: ValidationError,
     ) -> JSONResponse:
-        """Handle validation errors (400)."""
+        """Handle validation errors (400).
+
+        Args:
+            request: Request that raised; supplies ``state.correlation_id`` when set.
+            exc: Raised validation error.
+
+        Returns:
+            HTTP 400 with an ``ErrorResponse`` body including the error details.
+        """
         correlation_id = getattr(request.state, "correlation_id", None)
         return JSONResponse(
             status_code=400,
@@ -270,7 +301,15 @@ def _register_exception_handlers(app: FastAPI) -> None:
         request: Request,
         exc: DomainError,
     ) -> JSONResponse:
-        """Handle domain/business logic errors (422)."""
+        """Handle domain/business logic errors (422).
+
+        Args:
+            request: Request that raised; supplies ``state.correlation_id`` when set.
+            exc: Raised domain error.
+
+        Returns:
+            HTTP 422 with an ``ErrorResponse`` body including the error details.
+        """
         correlation_id = getattr(request.state, "correlation_id", None)
         return JSONResponse(
             status_code=422,
@@ -288,7 +327,15 @@ def _register_exception_handlers(app: FastAPI) -> None:
         request: Request,
         exc: InfrastructureError,
     ) -> JSONResponse:
-        """Handle infrastructure errors (503)."""
+        """Handle infrastructure errors (503).
+
+        Args:
+            request: Request that raised; supplies ``state.correlation_id`` when set.
+            exc: Raised infrastructure error; logged, its details are not returned.
+
+        Returns:
+            HTTP 503 with a generic ``ErrorResponse`` body (``details`` is ``None``).
+        """
         correlation_id = getattr(request.state, "correlation_id", None)
         await logger.aerror(
             "Infrastructure error",
@@ -312,7 +359,15 @@ def _register_exception_handlers(app: FastAPI) -> None:
         request: Request,
         exc: ExternalAPIError,
     ) -> JSONResponse:
-        """Handle external API errors (502)."""
+        """Handle external API errors (502).
+
+        Args:
+            request: Request that raised; supplies ``state.correlation_id`` when set.
+            exc: Raised external API error; logged, its details are not returned.
+
+        Returns:
+            HTTP 502 with a generic ``ErrorResponse`` body (``details`` is ``None``).
+        """
         correlation_id = getattr(request.state, "correlation_id", None)
         await logger.aerror(
             "External API error",
@@ -336,7 +391,15 @@ def _register_exception_handlers(app: FastAPI) -> None:
         request: Request,
         exc: GptQuantError,
     ) -> JSONResponse:
-        """Handle base GptQuantError and unhandled subclasses (500)."""
+        """Handle base GptQuantError and unhandled subclasses (500).
+
+        Args:
+            request: Request that raised; supplies ``state.correlation_id`` when set.
+            exc: Raised application error; logged, its details are not returned.
+
+        Returns:
+            HTTP 500 with a generic ``ErrorResponse`` body (``details`` is ``None``).
+        """
         correlation_id = getattr(request.state, "correlation_id", None)
         await logger.aerror(
             "Unhandled application error",
@@ -360,6 +423,10 @@ def _register_routers(app: FastAPI) -> None:
     """Register API routers.
 
     Add router registrations here as they are created.
+
+    Args:
+        app: FastAPI application; receives the signals, trades, portfolio and news routers
+            under ``/api/v1/<name>``.
     """
     from daytrade_it.interfaces.api.routers import news, portfolio, signals, trades
 

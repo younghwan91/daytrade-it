@@ -17,11 +17,12 @@ Sentiment-only signal discipline (Task 11 / Phase 4b):
     into ``combine_signals``) -- see ``combine_signals``'s docstring.
 
     The sibling standalone-signal-from-sentiment class,
-    ``NewsBasedStrategy.evaluate_signal`` in ``trading_strategy.py``, was
-    retired for the same reason (see that module's docstring) -- it was
-    unused anywhere outside its own module/tests, and duplicated exactly
-    the sentiment-only signal-generation pattern this finding argues
-    against.
+    ``NewsBasedStrategy.evaluate_signal`` in the former
+    ``domain/services/trading_strategy.py``, was retired for the same reason
+    -- it was unused anywhere outside its own module/tests, and duplicated
+    exactly the sentiment-only signal-generation pattern this finding argues
+    against. The whole module has since been deleted with the rest of the
+    dead code inherited from the US system.
 """
 
 from dataclasses import dataclass

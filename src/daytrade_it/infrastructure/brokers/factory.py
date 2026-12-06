@@ -7,7 +7,7 @@ based on configuration settings.
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from daytrade_it.domain.services.cost_model import CostModelConfig
 from daytrade_it.infrastructure.brokers.base import BrokerInterface
@@ -30,7 +30,7 @@ class BrokerFactoryError(Exception):
 def create_broker(
     broker_type: str,
     config: Settings | None = None,
-    **kwargs,
+    **kwargs: Any,
 ) -> BrokerInterface:
     """Create a broker instance based on the specified type.
 
@@ -43,7 +43,8 @@ def create_broker(
         BrokerInterface implementation.
 
     Raises:
-        BrokerFactoryError: If broker type is not supported.
+        BrokerFactoryError: If broker type is not supported, or Kiwoom
+            credentials are missing.
 
     Example:
         >>> from daytrade_it.shared.config import get_settings
@@ -70,7 +71,7 @@ def create_broker(
 
 def _create_paper_broker(
     settings: Settings | None = None,
-    **kwargs,
+    **kwargs: Any,
 ) -> PaperBroker:
     """Create a paper trading broker.
 
@@ -131,7 +132,7 @@ def _create_paper_broker(
 
 def _create_kiwoom_broker(
     settings: Settings | None = None,
-    **kwargs,
+    **kwargs: Any,
 ) -> KiwoomBroker:
     """Create a Kiwoom Securities broker.
 

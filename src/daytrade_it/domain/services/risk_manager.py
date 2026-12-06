@@ -95,20 +95,15 @@ class RiskManager:
         ``risk_gate.py``'s module docstring for the full taxonomy and the
         entry-blocker-vs-liquidator design rationale.
 
-        Intended call site (not wired end-to-end in this task): Phase 3's
-        ``KiwoomBroker`` isn't wired into any live trading loop yet, and
-        ``application/handlers/trade_execution.py``'s
-        ``TradeExecutionHandler.execute_from_signal`` does not currently
-        call ``RiskManager`` at all (there is no risk-check step in its
-        pipeline today). When that wiring happens, ``validate_trade``
-        (with ``sentiment``/``disclosure_type`` passed through from Task
-        7's ``toss_news_client``/``dart_client`` output) should be called
-        after Step 3 (current price fetched) and before Step 6 (order
-        submitted via ``self._broker.submit_order(...)``) in
-        ``execute_from_signal`` -- and ``check_force_exit`` should be
-        polled per open position (e.g. from wherever position monitoring
-        eventually lives) to decide whether ``close_position`` should be
-        invoked for hard-severity disclosures.
+        Call sites: ``validate_trade`` runs before every order placed by the
+        MCP ``execute_trade`` tool (``interfaces/mcp/tools.py``), which
+        ``AutoTrader`` (``application/trading/auto_trader.py``) also uses for
+        its entries, passing a ``RiskManager`` with its own exposure limit.
+        That path passes ``disclosure_type`` from the DART disclosure DB for
+        BUYs and ``sentiment=None``. ``check_force_exit`` has no caller yet;
+        it is meant to be polled per open position by whatever monitors
+        positions, which would then exit via the MCP ``close_position`` tool
+        on hard-severity disclosures.
     """
 
     def __init__(
@@ -341,10 +336,9 @@ class RiskManager:
         through this method; only ``disclosure_type`` matters here.
 
         Intended call site: wherever open positions are periodically
-        polled/monitored (not wired end-to-end in this task, see class
-        docstring) -- if ``decision.forces_exit`` is True, that call site
-        should invoke the equivalent of
-        ``TradeExecutionHandler.close_position(ticker.value)``.
+        polled/monitored (no caller yet, see class docstring) -- if
+        ``decision.forces_exit`` is True, that call site should exit the
+        position, e.g. through the MCP ``close_position`` tool.
 
         Args:
             ticker: The ticker of the open position.

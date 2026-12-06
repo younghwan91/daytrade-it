@@ -171,6 +171,13 @@ def _to_decimal(value: Any, default: str = "0") -> Decimal:
     falls back to `default` for missing/unparseable values, since
     kiwoom-client does no validation and a missing field should not crash
     the whole account/quote mapping.
+
+    Args:
+        value: Raw field value (string, number, Decimal or None).
+        default: Decimal string returned when `value` is missing or unparseable.
+
+    Returns:
+        The unsigned numeric value, or `Decimal(default)`.
     """
     if value is None or value == "":
         return Decimal(default)
@@ -204,6 +211,13 @@ class KiwoomBroker(BrokerInterface):
     """
 
     def __init__(self, api: KiwoomAPI, account_no: str | None = None) -> None:
+        """Store the API client; the broker starts disconnected.
+
+        Args:
+            api: `KiwoomAPI` instance (or a mock with the same surface).
+            account_no: Kiwoom account number for `Account.account_id`;
+                None becomes "UNKNOWN".
+        """
         self._api = api
         self._account_no = account_no or "UNKNOWN"
         self._connected = False
@@ -211,7 +225,11 @@ class KiwoomBroker(BrokerInterface):
     # -- BrokerInterface: connection lifecycle -------------------------------
 
     def connect(self) -> bool:
-        """Log in to Kiwoom (issues an access token) and mark connected."""
+        """Log in to Kiwoom (issues an access token) and mark connected.
+
+        Returns:
+            True on successful login, False if `login()` raised (logged).
+        """
         try:
             self._api.login()
         except Exception as exc:  # kiwoom_client raises KiwoomAPIError or httpx errors
@@ -241,11 +259,24 @@ class KiwoomBroker(BrokerInterface):
 
     @property
     def is_connected(self) -> bool:
+        """Report whether `connect()` succeeded and `disconnect()` has not run.
+
+        Returns:
+            True if connected, False otherwise.
+        """
         return self._connected
 
     # -- BrokerInterface: account / positions --------------------------------
 
     def get_account(self) -> Account:
+        """Fetch cash and buying power via `deposit_detail` (kt00001, `qry_tp="3"`).
+
+        Returns:
+            Account with KRW cash, buying power and equity.
+
+        Raises:
+            BrokerError: If not connected or the Kiwoom call fails.
+        """
         self._ensure_connected()
         try:
             deposit = self._api.account.deposit_detail(qry_tp="3")
@@ -260,6 +291,12 @@ class KiwoomBroker(BrokerInterface):
         on the live account (`adapters/kiwoom_order.py::holdings`). This used
         `kt00005` (체결잔고), which was never verified and whose rows live
         under a different key.
+
+        Returns:
+            Positions with a ticker and positive quantity.
+
+        Raises:
+            BrokerError: If not connected or the Kiwoom call fails.
         """
         self._ensure_connected()
         try:
@@ -272,6 +309,20 @@ class KiwoomBroker(BrokerInterface):
     # -- BrokerInterface: orders ----------------------------------------------
 
     def place_order(self, order: Order) -> OrderResult:
+        """Send a buy (`buy_order`) or sell (`sell_order`) order to Kiwoom.
+
+        Args:
+            order: Order to send; limit prices are rounded to the KRX tick.
+
+        Returns:
+            OrderResult in SUBMITTED status carrying Kiwoom's `ord_no`.
+
+        Raises:
+            BrokerError: If not connected.
+            OrderRejectedError: If kiwoom-client raises (non-zero `return_code`
+                included), the response lacks `ord_no`, or a limit order has no
+                limit price.
+        """
         self._ensure_connected()
         kwargs = self._build_order_kwargs(order)
 
@@ -303,6 +354,17 @@ class KiwoomBroker(BrokerInterface):
         remaining quantity -- the two
         extra fields are looked up here via `unfilled_orders` (the same TR
         `get_order_status` already uses) rather than widening the interface.
+
+        Args:
+            order_id: Kiwoom order number (`ord_no`).
+
+        Returns:
+            True if Kiwoom accepted the cancel; False if the lookup or cancel
+            call failed, the order is not in the unfilled list, or the
+            response `return_code` is non-zero.
+
+        Raises:
+            BrokerError: If not connected.
         """
         self._ensure_connected()
         try:
@@ -333,6 +395,19 @@ class KiwoomBroker(BrokerInterface):
         return return_code == _SUCCESS_RETURN_CODE
 
     def get_order_status(self, order_id: str) -> OrderStatus:
+        """Look up an open order in `unfilled_orders` (ka10075).
+
+        Args:
+            order_id: Kiwoom order number (`ord_no`).
+
+        Returns:
+            OrderStatus (SUBMITTED or PARTIAL) for the open order.
+
+        Raises:
+            OrderNotFoundError: If the lookup succeeded but the order is not in
+                the unfilled list (filled or cancelled).
+            BrokerError: If not connected or the Kiwoom call fails.
+        """
         self._ensure_connected()
         try:
             raw = self._api.account.unfilled_orders(all_stk_tp="0", trde_tp="0", stex_tp="0")
@@ -353,6 +428,15 @@ class KiwoomBroker(BrokerInterface):
 
     @staticmethod
     def _find_unfilled(raw: dict[str, Any], order_id: str) -> dict[str, Any] | None:
+        """Find the unfilled-orders row whose `ord_no` matches, ignoring leading zeros.
+
+        Args:
+            raw: `unfilled_orders` response dict.
+            order_id: Kiwoom order number to match.
+
+        Returns:
+            The matching row, or None if absent.
+        """
         want = str(order_id).strip().lstrip("0")
         for row in raw.get(_UNFILLED_ROWS_KEY) or []:
             if str(row.get("ord_no", "")).strip().lstrip("0") == want:
@@ -360,6 +444,17 @@ class KiwoomBroker(BrokerInterface):
         return None
 
     def get_quote(self, ticker: str) -> Quote:
+        """Fetch the best bid/ask and last price via `stock_quote` (ka10004).
+
+        Args:
+            ticker: Six-digit KRX code.
+
+        Returns:
+            Quote with unsigned KRW prices.
+
+        Raises:
+            BrokerError: If not connected or the Kiwoom call fails.
+        """
         self._ensure_connected()
         try:
             raw = self._api.market.stock_quote(stk_cd=ticker)
@@ -375,6 +470,16 @@ class KiwoomBroker(BrokerInterface):
         scalp-it `adapters/kiwoom.py` (verified live): prices carry a
         direction sign that is not a negative price; `cntr_tm` is
         YYYYMMDDHHMMSS KST.
+
+        Args:
+            ticker: Six-digit KRX code.
+            day: Session date; None means today in KST.
+
+        Returns:
+            Bars dated `day`, KST naive `ts`, oldest first.
+
+        Raises:
+            BrokerError: If not connected or the Kiwoom call fails.
         """
         self._ensure_connected()
         day = day or now_kst().date()
@@ -410,6 +515,15 @@ class KiwoomBroker(BrokerInterface):
         See the module docstring for the field-name ambiguity this resolves
         (README-style field names, `_ORDER_TYPE_FIELD`/exchange code
         isolated into module constants for easy correction later).
+
+        Args:
+            order: Order to encode.
+
+        Returns:
+            Request kwargs with string values for the Kiwoom order TR.
+
+        Raises:
+            OrderRejectedError: If a limit order has no limit price.
         """
         order_type_code = (
             _ORDER_TYPE_LIMIT if order.order_type == OrderType.LIMIT else _ORDER_TYPE_MARKET
@@ -455,6 +569,12 @@ class KiwoomBroker(BrokerInterface):
         these are the exact right keys. `entr` ("예수금", deposit/cash) and
         `100stk_ord_alow_amt` ("주문가능금액", orderable amount) are the
         Kiwoom TR-doc field names for `kt00001`'s primary cash figures.
+
+        Args:
+            raw: `deposit_detail` response dict.
+
+        Returns:
+            Account in KRW; buying power and equity fall back to cash when 0.
         """
         cash = _to_decimal(raw.get("entr"))
         buying_power = _to_decimal(raw.get("100stk_ord_alow_amt", raw.get("ord_alow_amt")))
@@ -478,6 +598,12 @@ class KiwoomBroker(BrokerInterface):
         `stk_cd` comes back prefixed ("A005930"); left as-is, no holding
         ever matched a 6-digit ticker, so duplicate-entry checks and exits
         silently saw nothing.
+
+        Args:
+            row: One row of the `kt00018` balance list.
+
+        Returns:
+            Position with the normalized six-character ticker.
         """
         quantity = _to_decimal(row.get("rmnd_qty"))
         avg_price = _to_decimal(row.get("pur_pric", row.get("avg_prc")))
@@ -495,6 +621,16 @@ class KiwoomBroker(BrokerInterface):
         `ord_no` is the one field both of kiwoom-client's disagreeing
         sources (README and examples/trading.py) agree the response
         carries -- see Task 3's spike doc.
+
+        Args:
+            order: The order that was sent.
+            raw: Kiwoom order response dict.
+
+        Returns:
+            OrderResult in SUBMITTED status with zero filled quantity.
+
+        Raises:
+            OrderRejectedError: If the response has no `ord_no`.
         """
         order_id = str(raw.get("ord_no", ""))
         if not order_id:
@@ -524,6 +660,13 @@ class KiwoomBroker(BrokerInterface):
         an order absent from it is treated as filled or cancelled by
         callers of `get_order_status` -- see `place_order`'s TODO in the
         module docstring about the unverified response schema generally.
+
+        Args:
+            order_id: Kiwoom order number.
+            row: One row of the `unfilled_orders` list.
+
+        Returns:
+            OrderStatus with a positive remaining quantity (SUBMITTED or PARTIAL).
         """
         total_qty = _to_decimal(row.get("ord_qty"))
         remaining_raw = row.get("oso_qty") or row.get("ord_remnq")
@@ -557,6 +700,13 @@ class KiwoomBroker(BrokerInterface):
         a leading sign, volumes with thousands separators) -- `_to_decimal`
         handles both. `sel_fpr_bid`/`buy_fpr_bid` (best ask/bid) are the
         Kiwoom 호가 TR field-name convention (매도/매수 1차 호가).
+
+        Args:
+            ticker: Ticker the quote was requested for.
+            raw: `stock_quote` response dict.
+
+        Returns:
+            Quote with unsigned bid/ask/last prices and volume.
         """
         bid = _to_decimal(raw.get("buy_fpr_bid", raw.get("bid")))
         ask = _to_decimal(raw.get("sel_fpr_bid", raw.get("ask")))
@@ -577,6 +727,11 @@ class KiwoomBroker(BrokerInterface):
         )
 
     def _ensure_connected(self) -> None:
+        """Fail fast when `connect()` has not succeeded.
+
+        Raises:
+            BrokerError: If the broker is not connected.
+        """
         if not self._connected:
             raise BrokerError(
                 "Kiwoom broker not connected. Call connect() first.", broker_name="kiwoom"

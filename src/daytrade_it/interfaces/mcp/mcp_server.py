@@ -74,7 +74,11 @@ class MCPError(Exception):
     data: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert to JSON-RPC error object."""
+        """Convert to JSON-RPC error object.
+
+        Returns:
+            ``{"code", "message"}`` plus ``"data"`` when ``data`` is non-empty.
+        """
         error = {
             "code": int(self.code),
             "message": self.message,
@@ -104,7 +108,11 @@ class MCPResponse:
     error: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert to JSON-RPC response object."""
+        """Convert to JSON-RPC response object.
+
+        Returns:
+            ``{"jsonrpc", "id"}`` plus ``"error"`` when set, otherwise ``"result"``.
+        """
         response: dict[str, Any] = {
             "jsonrpc": self.jsonrpc,
             "id": self.id,
@@ -327,6 +335,14 @@ class MCPServer:
         """Handle the initialize request.
 
         Returns server capabilities and protocol version.
+
+        Args:
+            request: Parsed request; ``params.clientInfo`` and ``params.protocolVersion`` are
+                logged only.
+
+        Returns:
+            Initialize result with this server's protocol version, server info and
+            capabilities (tools, resources, prompts, logging).
         """
         client_info = request.params.get("clientInfo", {})
         protocol_version = request.params.get("protocolVersion", MCP_PROTOCOL_VERSION)
@@ -362,7 +378,14 @@ class MCPServer:
         }
 
     async def _handle_initialized(self, request: MCPRequest) -> dict[str, Any]:
-        """Handle the initialized notification."""
+        """Handle the initialized notification.
+
+        Args:
+            request: Parsed notification (unused).
+
+        Returns:
+            An empty dict.
+        """
         logger.info("Client initialized successfully")
         return {}
 
@@ -370,6 +393,13 @@ class MCPServer:
         """Handle tools/list request.
 
         Returns list of available tools with their schemas.
+
+        Args:
+            request: Parsed request (unused).
+
+        Returns:
+            ``{"tools": [...]}``, each with ``name``, ``description`` and a JSON Schema
+            ``inputSchema`` built from the registered tool parameters.
         """
         tools = get_mcp_tools()
 
@@ -428,6 +458,19 @@ class MCPServer:
         """Handle tools/call request.
 
         Invokes the specified tool with provided arguments.
+
+        Args:
+            request: Parsed request; ``params.name`` is the tool name and
+                ``params.arguments`` its keyword arguments.
+
+        Returns:
+            MCP tool result: one ``text`` content item holding the JSON-serialized tool
+            output, and ``isError`` False.
+
+        Raises:
+            MCPError: ``INVALID_PARAMS`` when no tool name is given, ``TOOL_NOT_FOUND`` for
+                an unknown tool, ``INVALID_TOOL_INPUT`` when the tool raises ``ValueError``,
+                ``TOOL_EXECUTION_ERROR`` for any other exception.
         """
         tool_name = request.params.get("name")
         arguments = request.params.get("arguments", {})
@@ -513,11 +556,27 @@ class MCPServer:
             ) from e
 
     async def _handle_ping(self, request: MCPRequest) -> dict[str, Any]:
-        """Handle ping request for health checks."""
+        """Handle ping request for health checks.
+
+        Args:
+            request: Parsed request (unused).
+
+        Returns:
+            ``{"status": "ok", "timestamp": <naive UTC ISO-8601 string>}``.
+        """
         return {"status": "ok", "timestamp": datetime.utcnow().isoformat()}
 
     async def _handle_shutdown(self, request: MCPRequest) -> dict[str, Any]:
-        """Handle shutdown request."""
+        """Handle shutdown request.
+
+        Only logs and acknowledges; the read loop in ``run`` keeps going until stdin closes.
+
+        Args:
+            request: Parsed request (unused).
+
+        Returns:
+            ``{"status": "shutting_down"}``.
+        """
         logger.info("Shutdown requested")
         return {"status": "shutting_down"}
 
@@ -539,11 +598,12 @@ def create_server(
         Configured MCPServer instance
 
     Note (whole-branch review finding #2): this used to also accept
-    ``tiingo_api_key`` and construct a ``TiingoClient`` (US market
-    data/news) into the live MCP context here. That's been removed --
-    ``TiingoClient`` is not this system's market (KRX), and Task 7's
-    Toss/DART poller (``infrastructure/external/news_poller.py``) has no
-    MCP-layer consumer yet to construct instead. See ``tools.py``'s
+    ``tiingo_api_key`` and put a US-market data/news client into the live
+    MCP context here. That client has since been deleted from the codebase
+    -- it is not this system's market (KRX). The KRX news clients
+    (``infrastructure/external/toss_news_client.py``/``dart_client.py``,
+    run live by ``scripts/news_signal_poller.py``) have no MCP-layer
+    consumer yet to construct instead. See ``tools.py``'s
     ``get_news()``/``get_price_history()`` (now raise
     ``NotImplementedError``) and ``PLAN.md``'s Phase 6 Results for the
     tracked gap.

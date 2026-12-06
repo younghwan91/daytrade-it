@@ -48,7 +48,11 @@ class UnitOfWork:
 
     @property
     def session(self) -> AsyncSession:
-        """Get the current session."""
+        """Get the current session.
+
+        Raises:
+            RuntimeError: If called outside ``async with``.
+        """
         if self._session is None:
             raise RuntimeError("UnitOfWork not started. Use 'async with' context manager.")
         return self._session
@@ -89,7 +93,11 @@ class UnitOfWork:
         return self._price_bars
 
     async def __aenter__(self) -> Self:
-        """Enter the async context and start a session."""
+        """Enter the async context and start a session.
+
+        Returns:
+            This unit of work with a fresh session.
+        """
         self._session = self._db_manager.session_factory()
         return self
 
@@ -99,7 +107,16 @@ class UnitOfWork:
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        """Exit the async context, rolling back on error."""
+        """Exit the async context, rolling back on error.
+
+        The session is closed either way; uncommitted changes are not committed.
+        Exceptions are not suppressed.
+
+        Args:
+            exc_type: Exception type raised in the block, or None.
+            exc_val: Exception instance raised in the block, or None.
+            exc_tb: Traceback of the exception, or None.
+        """
         if self._session is not None:
             if exc_type is not None:
                 await self.rollback()

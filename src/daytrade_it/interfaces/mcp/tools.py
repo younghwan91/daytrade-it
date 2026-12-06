@@ -15,7 +15,7 @@ from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, TypeVar
+from typing import Annotated, Any, TypeVar
 from uuid import UUID, uuid5
 
 from krx_quant_core.runtime import DataSpec, Run, start_run
@@ -23,9 +23,6 @@ from pydantic import BaseModel, Field
 
 from daytrade_it.shared.killswitch import stop_file_active
 from daytrade_it.shared.runtime_host import require_backtest_host
-
-if TYPE_CHECKING:
-    from daytrade_it.application.container import Container
 
 # Type variable for generic tool functions
 T = TypeVar("T")
@@ -324,6 +321,14 @@ def mcp_tool(name: str, description: str) -> Callable[[Callable[..., T]], Callab
     """
 
     def decorator(func: Callable[..., T]) -> Callable[..., T]:
+        """Tag ``func`` with MCP metadata and add it to the global tool registry.
+
+        Args:
+            func: Tool implementation to register.
+
+        Returns:
+            ``func`` itself (not wrapped).
+        """
         func._mcp_tool = True  # type: ignore[attr-defined]
         func._mcp_name = name  # type: ignore[attr-defined]
         func._mcp_description = description  # type: ignore[attr-defined]
@@ -341,7 +346,14 @@ def mcp_tool(name: str, description: str) -> Callable[[Callable[..., T]], Callab
 
 
 def get_tool_by_name(name: str) -> Callable | None:
-    """Get a tool function by its MCP name."""
+    """Get a tool function by its MCP name.
+
+    Args:
+        name: Registered MCP tool name, e.g. ``"execute_trade"``.
+
+    Returns:
+        The registered tool function, or None when no tool has that name.
+    """
     tool_info = _tool_registry.get(name)
     return tool_info["function"] if tool_info else None
 
@@ -355,7 +367,7 @@ class MCPToolContext:
     """Context for MCP tool execution with service dependencies.
 
     This class provides access to application services for tool implementations.
-    It should be initialized with a DI container or individual services.
+    It should be initialized with individual services.
     """
 
     _instance: MCPToolContext | None = None
@@ -363,7 +375,6 @@ class MCPToolContext:
 
     def __init__(
         self,
-        tiingo_client: Any | None = None,
         openai_client: Any | None = None,
         signal_repository: Any | None = None,
         trade_repository: Any | None = None,
@@ -375,8 +386,23 @@ class MCPToolContext:
         backtest_handler: Any | None = None,
         risk_manager: Any | None = None,
     ) -> None:
-        """Initialize the tool context with service dependencies."""
-        self.tiingo_client = tiingo_client
+        """Initialize the tool context with service dependencies.
+
+        Every dependency is optional; tools that need a missing one either return an empty
+        result or raise ``ValueError``.
+
+        Args:
+            openai_client: OpenAI client (only reported in ``get_system_status``).
+            signal_repository: Trading-signal repository (``find_active``, ``get_by_id``).
+            trade_repository: Trade repository (``find_by_filters``).
+            news_repository: News repository (only reported in ``get_system_status``).
+            position_repository: Position repository (stored, currently unused).
+            broker: Broker adapter used for quotes, account, positions and orders.
+            model_trainer: ML model trainer; ``train_model`` requires it to be set.
+            settings: Application settings; ``list_models`` reads ``settings.ml.model_dir``.
+            backtest_handler: ``BacktestHandler``; created lazily by ``backtest`` when None.
+            risk_manager: ``RiskManager``; created lazily by ``execute_trade`` when None.
+        """
         self.openai_client = openai_client
         self.signal_repository = signal_repository
         self.trade_repository = trade_repository
@@ -386,8 +412,8 @@ class MCPToolContext:
         self.model_trainer = model_trainer
         self.settings = settings
         #: application.handlers.backtest.BacktestHandler, lazily created by
-        #: the backtest() tool below (Task 13) if not injected here via a
-        #: DI container -- see backtest()'s docstring.
+        #: the backtest() tool below (Task 13) if not injected here -- see
+        #: backtest()'s docstring.
         self.backtest_handler = backtest_handler
         #: domain.services.risk_manager.RiskManager (wraps Task 11's
         #: RiskGate). Whole-branch review finding #4: RiskManager/RiskGate
@@ -402,61 +428,23 @@ class MCPToolContext:
 
     @classmethod
     def get_instance(cls) -> MCPToolContext:
-        """Get or create the singleton context instance."""
+        """Get or create the singleton context instance.
+
+        Returns:
+            The shared context; an empty ``MCPToolContext()`` is created on first use.
+        """
         if cls._instance is None:
             cls._instance = MCPToolContext()
         return cls._instance
 
     @classmethod
     def set_instance(cls, instance: MCPToolContext) -> None:
-        """Set the singleton context instance."""
+        """Set the singleton context instance.
+
+        Args:
+            instance: Context that ``get_instance`` returns from now on.
+        """
         cls._instance = instance
-
-    @classmethod
-    def from_container(cls, container: Container) -> MCPToolContext:
-        """Create a context from a DI container."""
-        # Lazy imports to avoid circular dependencies
-        from daytrade_it.domain.services.risk_manager import RiskManager
-        from daytrade_it.infrastructure.brokers.base import BrokerInterface
-        from daytrade_it.infrastructure.external.openai_client import OpenAIClient
-        from daytrade_it.infrastructure.external.tiingo_client import TiingoClient
-        from daytrade_it.infrastructure.persistence.repositories import (
-            NewsRepository,
-            PositionRepository,
-            SignalRepository,
-            TradeRepository,
-        )
-        from daytrade_it.shared.config import Settings
-
-        context = cls(
-            tiingo_client=container.resolve(TiingoClient)
-            if container.is_registered(TiingoClient)
-            else None,
-            openai_client=container.resolve(OpenAIClient)
-            if container.is_registered(OpenAIClient)
-            else None,
-            signal_repository=container.resolve(SignalRepository)
-            if container.is_registered(SignalRepository)
-            else None,
-            trade_repository=container.resolve(TradeRepository)
-            if container.is_registered(TradeRepository)
-            else None,
-            news_repository=container.resolve(NewsRepository)
-            if container.is_registered(NewsRepository)
-            else None,
-            position_repository=container.resolve(PositionRepository)
-            if container.is_registered(PositionRepository)
-            else None,
-            broker=container.resolve(BrokerInterface)
-            if container.is_registered(BrokerInterface)
-            else None,
-            settings=container.resolve(Settings) if container.is_registered(Settings) else None,
-            risk_manager=container.resolve(RiskManager)
-            if container.is_registered(RiskManager)
-            else RiskManager(),
-        )
-        cls.set_instance(context)
-        return context
 
     def update_last_signal_time(self) -> None:
         """Update the last signal timestamp."""
@@ -481,12 +469,23 @@ def _trade_id_from_order_id(order_id: str) -> UUID:
     `UUID(order_id)` raised for real Kiwoom order numbers ("0012345") --
     *after* the order had already been accepted, so a caller saw a failure
     for a live order and could retry into a duplicate.
+
+    Args:
+        order_id: Broker order number (Kiwoom ``ord_no``, e.g. ``"0012345"``).
+
+    Returns:
+        UUID5 of ``order_id`` in a fixed namespace; the same order number always maps to the
+        same UUID.
     """
     return uuid5(_BROKER_ORDER_NAMESPACE, order_id)
 
 
 def _get_context() -> MCPToolContext:
-    """Get the current tool execution context."""
+    """Get the current tool execution context.
+
+    Returns:
+        The singleton ``MCPToolContext``.
+    """
     return MCPToolContext.get_instance()
 
 
@@ -509,11 +508,24 @@ async def analyze_ticker(
 
     Returns comprehensive analysis including current price, recent news
     with sentiment scores, and any active trading signals.
+
+    Broker and repository errors are swallowed: the price stays 0 and the signal list
+    empty. ``recent_news`` and ``sentiment`` are always empty (no KRX news source is wired
+    into the MCP layer), ``name`` is the ticker and ``exchange`` is ``"UNKNOWN"``.
+
+    Args:
+        ticker: KRX 6-digit code; upper-cased and stripped.
+        include_news: Whether to include recent news (currently has no effect).
+        include_signals: Whether to look up active signals.
+        news_hours: News look-back in hours (currently unused).
+
+    Returns:
+        Analysis with the broker's last (or mid) price in KRW and active signals.
     """
     ctx = _get_context()
     ticker = ticker.upper().strip()
 
-    # Get current price from broker or Tiingo
+    # Get current price from broker
     current_price = Decimal("0")
     price_change_pct = 0.0
     name = ticker
@@ -526,75 +538,10 @@ async def analyze_ticker(
         except Exception:
             pass
 
-    if ctx.tiingo_client and current_price == 0:
-        try:
-            # Get price from Tiingo
-            end_date = datetime.now(UTC)
-            start_date = end_date - timedelta(days=2)
-            prices = await ctx.tiingo_client.get_eod_prices(
-                tickers=[ticker],
-                start_date=start_date,
-                end_date=end_date,
-            )
-            if prices:
-                latest = prices[-1]
-                current_price = Decimal(str(latest.get("close", 0)))
-                if len(prices) > 1:
-                    prev_close = Decimal(str(prices[-2].get("close", current_price)))
-                    if prev_close > 0:
-                        price_change_pct = float((current_price - prev_close) / prev_close * 100)
-        except Exception:
-            pass
-
-    # Get recent news with sentiment
+    # No KRX news source is wired into the MCP layer yet (see get_news()),
+    # so recent_news/sentiment stay empty.
     recent_news: list[dict] = []
     sentiment_summary: dict | None = None
-
-    if include_news and ctx.tiingo_client:
-        try:
-            news_start = datetime.now(UTC) - timedelta(hours=news_hours)
-            articles = await ctx.tiingo_client.get_news(
-                tickers=[ticker],
-                start_date=news_start,
-                limit=10,
-            )
-
-            sentiment_scores = []
-            for article in articles:
-                news_item: dict[str, Any] = {
-                    "title": article.title,
-                    "source": article.source,
-                    "published_at": article.published_at.isoformat(),
-                    "url": str(article.url),
-                }
-
-                # Analyze sentiment if OpenAI client available
-                if ctx.openai_client:
-                    try:
-                        domain_article = article.to_domain_entity()
-                        analysis = await ctx.openai_client.analyze_sentiment(domain_article)
-                        news_item["sentiment_score"] = analysis.sentiment_score
-                        news_item["sentiment_label"] = analysis.sentiment_label
-                        news_item["confidence"] = analysis.confidence
-                        news_item["key_points"] = analysis.key_points
-                        sentiment_scores.append(analysis.sentiment_score)
-                    except Exception:
-                        pass
-
-                recent_news.append(news_item)
-
-            # Calculate aggregate sentiment
-            if sentiment_scores:
-                avg_score = sum(sentiment_scores) / len(sentiment_scores)
-                sentiment_summary = {
-                    "average_score": avg_score,
-                    "articles_analyzed": len(sentiment_scores),
-                    "bullish_count": sum(1 for s in sentiment_scores if s > 0.2),
-                    "bearish_count": sum(1 for s in sentiment_scores if s < -0.2),
-                    "neutral_count": sum(1 for s in sentiment_scores if -0.2 <= s <= 0.2),
-                }
-        except Exception:
-            pass
 
     # Get active signals
     signals: list[dict] = []
@@ -646,15 +593,23 @@ async def get_news(
     Returns list of news items with optional sentiment analysis including
     scores, labels, and key extracted points.
 
-    NOT WIRED TO A REAL SOURCE (whole-branch review finding #2): this tool
-    is still implemented against ``TiingoClient`` (US market news), which
-    is no longer constructed anywhere in this application (see
-    ``mcp_server.py::create_server``/``main``). Task 7's
-    ``infrastructure/external/toss_news_client.py``/``dart_client.py``/
-    ``news_poller.py`` (Toss/DART, the actual news source for this KRX
-    system) have zero MCP-layer consumers. Always raises until that wiring
-    is done -- see ``PLAN.md``'s Phase 1 Results / Task 7 and Phase 6
-    Results for the tracked gap.
+    NOT WIRED TO A REAL SOURCE (whole-branch review finding #2): the old
+    US-market news implementation has been deleted from the codebase (see
+    ``mcp_server.py::create_server``). The actual news sources for this KRX
+    system -- ``infrastructure/external/toss_news_client.py`` and
+    ``dart_client.py``, run live by ``scripts/news_signal_poller.py`` --
+    have zero MCP-layer consumers. Always raises until that wiring is
+    done -- see ``PLAN.md``'s Phase 1 Results / Task 7 and Phase 6 Results
+    for the tracked gap.
+
+    Args:
+        ticker: KRX 6-digit code (unused).
+        hours: News look-back in hours (unused).
+        limit: Maximum number of articles (unused).
+        analyze_sentiment: Whether to analyze sentiment (unused).
+
+    Returns:
+        Never returns; see Raises.
 
     Raises:
         NotImplementedError: Always, until Toss/DART is wired in here.
@@ -680,14 +635,21 @@ async def get_price_history(
 
     Returns list of price bars with open, high, low, close, volume.
 
-    NOT WIRED TO A REAL SOURCE (whole-branch review finding #2): this tool
-    is still implemented against ``TiingoClient`` (US market data), which
-    is no longer constructed anywhere in this application (see
-    ``mcp_server.py::create_server``/``main``). Task 6's
+    NOT WIRED TO A REAL SOURCE (whole-branch review finding #2): the old
+    US-market data implementation has been deleted from the codebase (see
+    ``mcp_server.py::create_server``). Task 6's
     ``infrastructure/external/quant_airflow_db_client.py`` (the real KRX
     daily-bar source, already wired into ``backtest()`` below) has no
     MCP-layer tool exposing it directly yet. See ``PLAN.md``'s Phase 1
     Results / Task 6 and Phase 6 Results for the tracked gap.
+
+    Args:
+        ticker: KRX 6-digit code (unused).
+        days: Number of days of history (unused).
+        interval: Bar interval -- daily, weekly or monthly (unused).
+
+    Returns:
+        Never returns; see Raises.
 
     Raises:
         NotImplementedError: Always, until a real KRX price source is
@@ -716,6 +678,18 @@ async def get_signals(
     """Get active trading signals.
 
     Returns signals that haven't expired, filtered by the specified criteria.
+
+    Repository errors are swallowed and yield whatever was collected so far (usually an
+    empty list); no signal repository also yields an empty list.
+
+    Args:
+        min_confidence: Minimum confidence 0.0-1.0, passed to the repository.
+        ticker: Optional KRX 6-digit code; upper-cased and stripped.
+        direction: Optional ``BUY``/``SELL`` filter (case-insensitive).
+        limit: Maximum number of signals returned.
+
+    Returns:
+        Active signals in repository order, at most ``limit``.
     """
     ctx = _get_context()
     results: list[Signal] = []
@@ -774,6 +748,9 @@ def _default_risk_manager() -> Any:
     below -- importing this module shouldn't require constructing domain
     services eagerly, only calling a tool that needs one without an
     injected ``ctx.risk_manager`` does.
+
+    Returns:
+        A new ``domain.services.risk_manager.RiskManager`` with default config.
     """
     from daytrade_it.domain.services.risk_manager import RiskManager  # noqa: PLC0415
 
@@ -790,6 +767,12 @@ def _risk_manager_account_from_broker(account: Any) -> Any:
     check is a no-op via this call site until that's wired up separately;
     every other check (risk gate, exposure, buying power, risk/reward,
     position size) still runs against real broker data.
+
+    Args:
+        account: Broker ``Account`` with ``cash``, ``equity`` and ``buying_power`` (KRW).
+
+    Returns:
+        ``domain.services.risk_manager.Account`` with ``daily_pnl`` fixed at 0.
     """
     from daytrade_it.domain.services.risk_manager import (
         Account as RiskAccount,  # noqa: PLC0415
@@ -816,6 +799,13 @@ def _risk_manager_positions_from_broker(positions: list[Any]) -> list[Any]:
     since risk validation shouldn't fail *because of* a malformed existing
     position -- it should still evaluate the trade against the positions
     it can understand.
+
+    Args:
+        positions: Broker ``Position`` objects (``ticker``, ``quantity``, ``average_price``,
+            ``current_price``).
+
+    Returns:
+        Domain ``Position`` entities for the positions that could be mapped.
     """
     from daytrade_it.domain.entities import Position as DomainPosition  # noqa: PLC0415
     from daytrade_it.domain.value_objects import Ticker as DomainTicker  # noqa: PLC0415
@@ -877,6 +867,11 @@ _DART_DB_PATH = Path("../scalp-it/data/dart.db")
 
 
 def _kill_switch_active() -> bool:
+    """Report whether the kill-switch file at ``_KILL_SWITCH_PATH`` is active.
+
+    Returns:
+        True when ``stop_file_active`` reports the stop file as present.
+    """
     # 전역은 호출 시점에 읽는다 -- 종이매매 폴러가 바꿔 끼우고 테스트가 monkeypatch 한다.
     return stop_file_active(_KILL_SWITCH_PATH)
 
@@ -909,6 +904,24 @@ async def execute_trade(
     A LIMIT order is further rejected if `limit_price` is more than
     `_LIVE_TRADE_PRICE_BAND_PCT` away from the ticker's current quote, and
     every order is refused outright if `_KILL_SWITCH_PATH` exists.
+
+    Args:
+        signal_id: UUID string of the persisted trading signal to execute.
+        quantity: Ignored; the order quantity is always `_LIVE_TRADE_QUANTITY`.
+        order_type: Must be ``"LIMIT"`` (case-insensitive).
+        limit_price: Limit price in KRW; required.
+
+    Returns:
+        Broker result for the placed order. ``trade_id`` is derived from the broker order
+        number (falls back to the signal UUID); ``price``/``total_value`` are 0 until filled.
+
+    Raises:
+        ValueError: If the signal repository or broker is missing, the kill switch is
+            active, the order type is not LIMIT, ``limit_price`` is missing, ``signal_id``
+            is not a UUID, the signal is missing or expired, no usable reference price
+            exists, ``limit_price`` is outside the price band, positions cannot be read, a
+            BUY duplicates a holding or a SELL has no holding, DART disclosure data is
+            unavailable for a BUY, or the risk gate rejects the trade.
     """
     ctx = _get_context()
 
@@ -1098,6 +1111,18 @@ async def close_position(
     FORCE_EXIT path, that's ``RiskGate.evaluate()``/``RiskManager``'s
     ``check_force_exit``-style logic to poll separately, not a gate on
     this tool's own call to ``place_order()``.
+
+    Args:
+        ticker: KRX 6-digit code; upper-cased and stripped.
+        limit_price: Limit price in KRW.
+        quantity: Shares to sell, capped at the held quantity; None or 0 sells all.
+
+    Returns:
+        Broker result for the SELL order; ``price``/``total_value`` are 0 until filled.
+
+    Raises:
+        ValueError: If no broker is configured or there is no positive holding for
+            ``ticker``.
     """
     ctx = _get_context()
     ticker = ticker.upper().strip()
@@ -1162,6 +1187,13 @@ async def get_portfolio() -> Portfolio:
     """Get the current portfolio state.
 
     Returns cash balance, positions, and P&L metrics.
+
+    Returns:
+        Broker cash and equity (KRW), one dict per broker position, and unrealized/realized
+        P&L summed over positions.
+
+    Raises:
+        ValueError: If no broker is configured.
     """
     ctx = _get_context()
 
@@ -1214,6 +1246,17 @@ async def get_trade_history(
     """Get historical trade records.
 
     Returns list of trades with entry/exit prices, P&L, and status.
+
+    Repository errors are swallowed and yield whatever was collected so far; no trade
+    repository yields an empty list.
+
+    Args:
+        ticker: Optional KRX 6-digit code; upper-cased and stripped.
+        status: Optional status filter passed to the repository as-is.
+        limit: Maximum number of trades, passed to the repository.
+
+    Returns:
+        Trade records in repository order.
     """
     ctx = _get_context()
     results: list[TradeHistoryItem] = []
@@ -1260,6 +1303,9 @@ def _default_backtest_handler() -> Any:
     Lazily imported/constructed so importing this module never requires a
     reachable quant-airflow TimescaleDB -- only calling ``backtest()``
     without an injected ``ctx.backtest_handler`` does.
+
+    Returns:
+        A new ``BacktestHandler`` reading bars through ``QuantAirflowDBClient``.
     """
     from daytrade_it.application.handlers.backtest import BacktestHandler  # noqa: PLC0415
     from daytrade_it.infrastructure.external.quant_airflow_db_client import (  # noqa: PLC0415
@@ -1282,6 +1328,17 @@ def _backtest_run_record(
     from a git checkout (the MCP server on simnode is); an installed package without a
     checkout records nothing rather than failing the tool. Uncommitted changes are
     recorded as ``dirty`` instead of refused -- MCP backtests are exploratory.
+
+    Args:
+        strategy: Strategy name; non ``[A-Za-z0-9._-]`` characters become ``_`` in the
+            run label ``mcp-backtest-<strategy>``.
+        config: Run configuration to record.
+        start: Data range start, ISO date.
+        end: Data range end, ISO date.
+
+    Returns:
+        A ``start_run`` context manager yielding the ``Run``, or ``nullcontext(None)`` when
+        no ``.git`` exists at the repo root.
     """
     if not (_REPO_ROOT / ".git").exists():
         return nullcontext(None)
@@ -1340,9 +1397,24 @@ async def backtest(
     SignalGenerator/RiskGate. Returns ``strategy_is_placeholder=True`` --
     see ``BacktestResult.strategy_is_placeholder``'s field description.
 
+    Args:
+        strategy: Strategy name passed to the handler.
+        tickers: KRX 6-digit codes to backtest; required.
+        start_date: Start date ``YYYY-MM-DD`` (UTC); defaults to 365 days ago.
+        end_date: End date ``YYYY-MM-DD`` (UTC); defaults to now.
+        initial_capital: Starting capital in KRW.
+        parameters: Strategy-specific parameters; None means ``{}``.
+
+    Returns:
+        Metrics relayed from the handler's ``BacktestMetrics``, with
+        ``is_placeholder=False`` and ``strategy_is_placeholder=True``.
+
     Raises:
         ValueError: If `tickers` is empty/None -- a backtest needs at
             least one real ticker to fetch data for; it is not guessed.
+            Also raised by ``strptime`` for a malformed date.
+        RuntimeError: From ``require_backtest_host`` when this machine is not a
+            backtest host.
     """
     if not tickers:
         raise ValueError(
@@ -1437,6 +1509,11 @@ async def get_system_status() -> SystemStatus:
 
     Returns status of all system components (database, Redis, APIs)
     and recent activity timestamps.
+
+    Returns:
+        Overall status -- ``healthy`` (all components connected), ``degraded`` (any
+        error), ``partial`` (some connected) or ``not_configured`` -- with per-component
+        detail, uptime and the last signal/trade times (UTC).
     """
     ctx = _get_context()
 
@@ -1445,12 +1522,12 @@ async def get_system_status() -> SystemStatus:
     # KRX news/market-data source status (whole-branch review finding #2):
     # this used to report a "tiingo" component as "connected" whenever
     # ctx.tiingo_client was set, implying a live, connected market-data
-    # source -- but TiingoClient is US market data/news, not this system's
-    # actual KRX market. mcp_server.py's create_server()/main() no longer
-    # construct a TiingoClient at all, and Task 7's Toss/DART poller
-    # (infrastructure/external/news_poller.py) has zero MCP-layer
-    # consumers -- see PLAN.md Phase 1 Results / Task 7 and Phase 6
-    # Results. Report this honestly rather than claiming a connected
+    # source -- but that client was US market data/news, not this system's
+    # actual KRX market, and it has since been deleted from the codebase.
+    # The Toss/DART news clients (infrastructure/external/toss_news_client.py,
+    # dart_client.py; run live by scripts/news_signal_poller.py) have zero
+    # MCP-layer consumers -- see PLAN.md Phase 1 Results / Task 7 and
+    # Phase 6 Results. Report this honestly rather than claiming a connected
     # source that isn't the market this system trades.
     components["krx_news_market_data"] = {
         "status": "not_wired",
@@ -1533,6 +1610,18 @@ async def train_model(
     NOT YET WIRED TO THE REAL TRAINING PIPELINE: returns
     ``is_placeholder=True`` with hardcoded stub metrics until a real
     training run is integrated. See ``TrainingResult`` docstring.
+
+    Args:
+        model_name: Name for the trained model; echoed in the result.
+        tickers: KRX 6-digit codes to train on, None for all (unused).
+        lookback_days: Days of history; ``samples_used`` is reported as this times 100.
+        optimize_hyperparams: Whether to run hyperparameter optimization (unused).
+
+    Returns:
+        Fixed placeholder metrics with ``is_placeholder=True``.
+
+    Raises:
+        ValueError: If no model trainer is configured.
     """
     ctx = _get_context()
     start_time = time.time()
@@ -1572,6 +1661,14 @@ async def list_models() -> list[ModelInfo]:
 
     Returns information about all trained models including metrics,
     feature counts, and creation dates.
+
+    Returns:
+        One entry per subdirectory of the model directory (``settings.ml.model_dir``, else
+        ``models``) that has a loadable ``metadata.joblib``; unreadable metadata is skipped.
+
+    Raises:
+        ModuleNotFoundError: If a model directory exists but ``joblib`` (no longer a
+            declared dependency) is not installed.
     """
     ctx = _get_context()
     results: list[ModelInfo] = []
@@ -1584,9 +1681,11 @@ async def list_models() -> list[ModelInfo]:
             if model_path.is_dir():
                 metadata_path = model_path / "metadata.joblib"
                 if metadata_path.exists():
-                    try:
-                        import joblib
+                    # joblib came with the ML stack, which was dropped from the
+                    # dependencies; fail loudly instead of hiding every model.
+                    import joblib
 
+                    try:
                         metadata = joblib.load(metadata_path)
                         results.append(
                             ModelInfo(
@@ -1616,6 +1715,11 @@ def get_mcp_tools() -> list[dict]:
     """Get all registered MCP tools with their metadata.
 
     Returns list of tool definitions suitable for MCP tool discovery.
+
+    Returns:
+        One dict per ``@mcp_tool`` function in this module with ``name``, ``description``
+        and ``parameters`` (each with ``name``, ``required``, ``description``, ``type`` and
+        ``default`` when present).
     """
     tools = []
 
@@ -1623,7 +1727,9 @@ def get_mcp_tools() -> list[dict]:
         if not callable(obj) or not hasattr(obj, "_mcp_tool"):
             continue
 
-        sig = inspect.signature(obj)
+        # eval_str: this module uses `from __future__ import annotations`, so raw
+        # annotations are strings and the Annotated descriptions would be lost.
+        sig = inspect.signature(obj, eval_str=True)
         params = []
 
         for param_name, param in sig.parameters.items():
@@ -1663,7 +1769,15 @@ def get_mcp_tools() -> list[dict]:
 
 
 def _get_type_name(annotation: Any) -> str:
-    """Get a string representation of a type annotation."""
+    """Get a string representation of a type annotation.
+
+    Args:
+        annotation: Annotation object or string, or ``inspect.Parameter.empty``.
+
+    Returns:
+        ``"any"`` for a missing annotation, else the type's (or its origin's) ``__name__``,
+        else ``str(annotation)``.
+    """
     if annotation == inspect.Parameter.empty:
         return "any"
     if hasattr(annotation, "__name__"):
@@ -1679,6 +1793,9 @@ def get_tool_schema() -> dict:
     """Get full JSON Schema for all MCP tools.
 
     Returns schema suitable for MCP protocol negotiation.
+
+    Returns:
+        ``{"type": "object", "tools": get_mcp_tools(), "version": "1.0.0"}``.
     """
     tools = get_mcp_tools()
     return {

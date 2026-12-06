@@ -52,7 +52,14 @@ class Percentage(ValueObject):
         return hash(self.value)
 
     def __eq__(self, other: Any) -> bool:
-        """Compare percentages by value."""
+        """Compare percentages by value.
+
+        Args:
+            other: A ``Percentage`` or a plain int/float in percent units.
+
+        Returns:
+            True if the values match; ``NotImplemented`` for other types.
+        """
         if isinstance(other, Percentage):
             return self.value == other.value
         if isinstance(other, (int, float)):
@@ -60,43 +67,94 @@ class Percentage(ValueObject):
         return NotImplemented
 
     def __lt__(self, other: Self) -> bool:
-        """Compare percentages for less than."""
+        """Compare percentages for less than.
+
+        Args:
+            other: Percentage to compare against.
+
+        Returns:
+            True if this value is lower; ``NotImplemented`` for non-``Percentage``.
+        """
         if not isinstance(other, Percentage):
             return NotImplemented
         return self.value < other.value
 
     def __le__(self, other: Self) -> bool:
-        """Compare percentages for less than or equal."""
+        """Compare percentages for less than or equal.
+
+        Args:
+            other: Percentage to compare against.
+
+        Returns:
+            True if this value is lower or equal; ``NotImplemented`` for non-``Percentage``.
+        """
         if not isinstance(other, Percentage):
             return NotImplemented
         return self.value <= other.value
 
     def __gt__(self, other: Self) -> bool:
-        """Compare percentages for greater than."""
+        """Compare percentages for greater than.
+
+        Args:
+            other: Percentage to compare against.
+
+        Returns:
+            True if this value is higher; ``NotImplemented`` for non-``Percentage``.
+        """
         if not isinstance(other, Percentage):
             return NotImplemented
         return self.value > other.value
 
     def __ge__(self, other: Self) -> bool:
-        """Compare percentages for greater than or equal."""
+        """Compare percentages for greater than or equal.
+
+        Args:
+            other: Percentage to compare against.
+
+        Returns:
+            True if this value is higher or equal; ``NotImplemented`` for non-``Percentage``.
+        """
         if not isinstance(other, Percentage):
             return NotImplemented
         return self.value >= other.value
 
     def __add__(self, other: Self) -> "Percentage":
-        """Add two percentages."""
+        """Add two percentages.
+
+        Args:
+            other: Percentage to add.
+
+        Returns:
+            A new ``Percentage`` holding the sum; ``NotImplemented`` for non-``Percentage``.
+        """
         if not isinstance(other, Percentage):
             return NotImplemented
         return Percentage(value=self.value + other.value)
 
     def __sub__(self, other: Self) -> "Percentage":
-        """Subtract another percentage from this percentage."""
+        """Subtract another percentage from this percentage.
+
+        Args:
+            other: Percentage to subtract.
+
+        Returns:
+            A new ``Percentage`` holding the difference; ``NotImplemented`` for
+            non-``Percentage``.
+        """
         if not isinstance(other, Percentage):
             return NotImplemented
         return Percentage(value=self.value - other.value)
 
     def __mul__(self, factor: int | float) -> "Percentage":
-        """Multiply percentage by a factor."""
+        """Multiply percentage by a factor.
+
+        Args:
+            factor: Scalar multiplier.
+
+        Returns:
+            A new ``Percentage`` scaled by ``factor``; ``NotImplemented`` for
+            non-numeric factors.
+        """
         if not isinstance(factor, (int, float)):
             return NotImplemented
         return Percentage(value=self.value * factor)

@@ -6,8 +6,8 @@ Handles backtesting of trading strategies against historical data.
 As of Task 13 (Phase 5), this handler:
   - Sources historical daily bars from Task 6's read-only
     ``QuantAirflowDBClient`` (``daily_bars_adjusted``, split-adjusted KRW
-    OHLCV) instead of the previously-wired-but-dead ``PolygonClient``
-    (flagged as never actually connected in Task 8's report). Rows from
+    OHLCV). It replaced a US-market Polygon client that was never actually
+    connected and has since been removed from the codebase. Rows from
     2026-09-14 (``AFTERMARKET_FROM``) carry KRX after-market trades in
     high/low/close/volume and are rebuilt from regular-session minute bars
     (``patch_regular_session``); ``tests/unit/test_src_daily_bar_gate.py``
@@ -90,6 +90,14 @@ def patch_regular_session(
     fields are as traded while the open (and every row before the cutoff) is split-adjusted.
     That is consistent only if no split/consolidation or other price adjustment took effect
     after the row's date. Across such an event the patched rows are off by its ratio.
+
+    Args:
+        bars: Split-adjusted daily bars from ``daily_bars_adjusted``.
+        regular: Per-session aggregates of regular-session minute bars; aggregates whose
+            close is None are ignored.
+
+    Returns:
+        The bars in input order, with rows from ``AFTERMARKET_FROM`` on patched or dropped.
     """
     by_session = {(r.code, r.date): r for r in regular if r.close is not None}
     out: list[AdjustedDailyBar] = []
@@ -116,7 +124,17 @@ def patch_regular_session(
 
 @dataclass
 class BacktestCommand:
-    """Command to run a backtest."""
+    """Command to run a backtest.
+
+    Attributes:
+        tickers: Six-digit KRX codes to replay.
+        start_date: First day of the replay window (only the date part is used).
+        end_date: Last day of the replay window (only the date part is used).
+        initial_capital: Starting capital in KRW.
+        strategy: Strategy identifier passed to ``BacktestHandler._generate_signal``.
+        params: Strategy parameters (e.g. ``avg_volume``).
+        correlation_id: Optional id bound to the log context.
+    """
 
     tickers: list[str]
     start_date: datetime
@@ -332,6 +350,12 @@ class BacktestHandler:
         next bar. Positions still open at the end are liquidated at their last
         close (commission + tax deducted), as before.
 
+        Args:
+            price_data: Cleaned daily bars per ticker.
+            initial_capital: Starting capital in KRW.
+            strategy: Strategy identifier for ``_generate_signal``.
+            params: Strategy parameters for ``_generate_signal``.
+
         Returns:
             Tuple of (trades, equity_curve).
         """
@@ -390,6 +414,16 @@ class BacktestHandler:
         Generate a trading signal based on strategy.
 
         Simple momentum strategy for demonstration.
+
+        Args:
+            ticker: Six-digit KRX code (unused by the current strategy).
+            prices: The bar's ``open``/``high``/``low``/``close``/``volume``.
+            strategy: Strategy identifier; only ``"news_momentum"`` produces signals.
+            params: Strategy parameters; ``avg_volume`` (default 1,000,000 shares).
+            position: ``{"entry_price": ...}`` when holding, None when flat.
+
+        Returns:
+            ``{"action": "BUY" | "SELL", "confidence": float}``, or None for no action.
         """
         if strategy == "news_momentum":
             # Simple strategy: buy on high volume, sell on low volume
@@ -428,6 +462,16 @@ class BacktestHandler:
         The math lives in ``krx_quant_core.backtest.ledger.performance_metrics``
         (moved there verbatim, same fields/rounding); this maps its result onto
         ``BacktestMetrics`` so consumers keep the type they already read.
+
+        Args:
+            trades: Closed trades from the replay.
+            equity_curve: Daily ``{date, equity, drawdown, cash}`` points.
+            initial_capital: Starting capital in KRW.
+            start_date: Start of the backtest window.
+            end_date: End of the backtest window.
+
+        Returns:
+            The metrics as ``BacktestMetrics``.
         """
         m = performance_metrics(
             trades,
@@ -452,6 +496,14 @@ class _SignalStrategy:
     def __init__(
         self, handler: BacktestHandler, initial_capital: float, strategy: str, params: dict
     ) -> None:
+        """Set up the strategy adapter.
+
+        Args:
+            handler: Handler whose ``_generate_signal`` makes each decision.
+            initial_capital: Starting capital in KRW.
+            strategy: Strategy identifier for ``_generate_signal``.
+            params: Strategy parameters for ``_generate_signal``.
+        """
         self._handler = handler
         self._initial = initial_capital
         self._strategy = strategy
@@ -461,9 +513,19 @@ class _SignalStrategy:
 
     @property
     def equity_curve(self) -> list[dict]:
+        """Daily ``{date, equity, drawdown, cash}`` points in the order dates were first seen."""
         return list(self._by_date.values())
 
     def on_event(self, ev: Event, ctx: StrategyContext) -> None:
+        """Handle one daily bar: cancel stale orders, ask for a signal, place a limit order.
+
+        Args:
+            ev: The replay event; must be a core ``Bar``.
+            ctx: Replay context holding the order manager, book and last bars.
+
+        Raises:
+            AssertionError: If ``ev`` is not a ``Bar``.
+        """
         assert isinstance(ev, Bar)
         oms = ctx.oms
         for order in oms.broker.open_orders():
@@ -508,6 +570,12 @@ class _SignalStrategy:
 
         봉마다 적는 자산은 보유를 종가로 평가해 청산 비용(수수료·세금)이 빠져 있다. 끝에 남은
         보유를 장부에서 청산하고 나면 ``final_capital`` 이 초기자본 + 거래 손익 합과 같아야 한다.
+
+        (After the END liquidation, rewrite the last equity point from the book so that
+        ``final_capital`` equals initial capital plus the sum of trade P&L.)
+
+        Args:
+            book: The replay's position book after the end-of-period liquidation.
         """
         last_key = next(reversed(self._by_date))
         equity = self._initial + book.realized_krw
@@ -523,6 +591,13 @@ class _SignalStrategy:
         }
 
     def _record_equity(self, ev: Bar, ctx: StrategyContext, cash: float) -> None:
+        """Record the day's equity point, marking open positions at their last close.
+
+        Args:
+            ev: The bar just handled; its date keys the point (later bars that day overwrite it).
+            ctx: Replay context holding the book and the last bar per code.
+            cash: Cash in KRW computed before this bar's orders.
+        """
         book = ctx.oms.book
         equity = self._initial + book.realized_krw
         for code, h in book.positions().items():

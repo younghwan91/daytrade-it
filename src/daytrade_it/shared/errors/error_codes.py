@@ -129,5 +129,12 @@ ERROR_DESCRIPTIONS: dict[str, str] = {
 
 
 def get_error_description(error_code: str) -> str:
-    """Get human-readable description for an error code."""
+    """Get human-readable description for an error code.
+
+    Args:
+        error_code: Code such as ``"GPTQ-401"``.
+
+    Returns:
+        The registered description, or ``"Unknown error code: <code>"``.
+    """
     return ERROR_DESCRIPTIONS.get(error_code, f"Unknown error code: {error_code}")

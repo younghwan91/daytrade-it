@@ -29,7 +29,16 @@ LogFormat = Literal["json", "console"]
 def _add_correlation_id(
     _logger: logging.Logger, _method_name: str, event_dict: EventDict
 ) -> EventDict:
-    """Add correlation ID to log event if present in context."""
+    """Add correlation ID to log event if present in context.
+
+    Args:
+        _logger: Wrapped logger (unused; structlog processor signature).
+        _method_name: Log method name (unused; structlog processor signature).
+        event_dict: Event being processed.
+
+    Returns:
+        ``event_dict`` with ``correlation_id`` set when one is in context.
+    """
     correlation_id = correlation_id_ctx.get()
     if correlation_id:
         event_dict["correlation_id"] = correlation_id
@@ -39,7 +48,17 @@ def _add_correlation_id(
 def _add_caller_info(
     _logger: logging.Logger, _method_name: str, event_dict: EventDict
 ) -> EventDict:
-    """Add caller information (module, function, line) to log event."""
+    """Add caller information (module, function, line) to log event.
+
+    Args:
+        _logger: Wrapped logger (unused; structlog processor signature).
+        _method_name: Log method name (unused; structlog processor signature).
+        event_dict: Event being processed; read for a stdlib ``_record``.
+
+    Returns:
+        ``event_dict`` with ``module``/``function``/``line`` when it carries a
+        stdlib log record.
+    """
     record = event_dict.get("_record")
     if record:
         event_dict["module"] = record.module
@@ -49,7 +68,12 @@ def _add_caller_info(
 
 
 def _get_shared_processors() -> list[Processor]:
-    """Get processors shared between all formatters."""
+    """Get processors shared between all formatters.
+
+    Returns:
+        Context merge, level, logger name, positional-args, correlation ID,
+        ISO timestamp, stack info and unicode-decoding processors, in order.
+    """
     return [
         structlog.contextvars.merge_contextvars,
         structlog.stdlib.add_log_level,
@@ -63,7 +87,12 @@ def _get_shared_processors() -> list[Processor]:
 
 
 def _get_json_processors() -> list[Processor]:
-    """Get processors for JSON output format."""
+    """Get processors for JSON output format.
+
+    Returns:
+        The shared processors followed by exception formatting, caller info and
+        the JSON renderer.
+    """
     return [
         *_get_shared_processors(),
         structlog.processors.format_exc_info,
@@ -73,7 +102,12 @@ def _get_json_processors() -> list[Processor]:
 
 
 def _get_console_processors() -> list[Processor]:
-    """Get processors for colored console output format."""
+    """Get processors for colored console output format.
+
+    Returns:
+        The shared processors followed by exception formatting, caller info and
+        the colored console renderer.
+    """
     return [
         *_get_shared_processors(),
         structlog.processors.format_exc_info,
@@ -89,7 +123,18 @@ def _create_file_handler(
     max_bytes: int = 10 * 1024 * 1024,  # 10MB
     backup_count: int = 5,
 ) -> RotatingFileHandler:
-    """Create a rotating file handler for log output."""
+    """Create a rotating file handler for log output.
+
+    Creates the parent directory if it does not exist.
+
+    Args:
+        log_file: Path of the log file.
+        max_bytes: File size in bytes that triggers rotation.
+        backup_count: Number of rotated files to keep.
+
+    Returns:
+        A UTF-8 ``RotatingFileHandler`` for ``log_file``.
+    """
     log_path = Path(log_file)
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -250,17 +295,29 @@ def get_logger(name: str | None = None) -> structlog.stdlib.BoundLogger:
 
 
 def generate_correlation_id() -> str:
-    """Generate a new correlation ID."""
+    """Generate a new correlation ID.
+
+    Returns:
+        A random UUID4 as a string.
+    """
     return str(uuid.uuid4())
 
 
 def get_correlation_id() -> str | None:
-    """Get the current correlation ID from context."""
+    """Get the current correlation ID from context.
+
+    Returns:
+        The correlation ID, or None if none is set.
+    """
     return correlation_id_ctx.get()
 
 
 def set_correlation_id(correlation_id: str) -> None:
-    """Set the correlation ID in context."""
+    """Set the correlation ID in context.
+
+    Args:
+        correlation_id: ID to attach to subsequent log events.
+    """
     correlation_id_ctx.set(correlation_id)
 
 
@@ -332,10 +389,29 @@ class LoggingMiddleware:
     CORRELATION_ID_HEADER = "X-Correlation-ID"
 
     def __init__(self, app: Any) -> None:
+        """Wrap an ASGI application.
+
+        Args:
+            app: The downstream ASGI application.
+        """
         self.app = app
         self.logger = get_logger("daytrade_it.middleware")
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        """Handle one ASGI call, logging HTTP requests with a correlation ID.
+
+        Non-HTTP scopes pass straight through. For HTTP, the correlation ID is
+        taken from the ``X-Correlation-ID`` header or generated, bound to the log
+        context, echoed in the response headers, and cleared afterwards.
+
+        Args:
+            scope: ASGI connection scope.
+            receive: ASGI receive callable.
+            send: ASGI send callable.
+
+        Raises:
+            Exception: Whatever the downstream app raises, after logging it.
+        """
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -365,6 +441,11 @@ class LoggingMiddleware:
         response_status: int | None = None
 
         async def send_wrapper(message: dict[str, Any]) -> None:
+            """Record the response status and add the correlation ID header.
+
+            Args:
+                message: ASGI message being sent downstream.
+            """
             nonlocal response_status
             if message["type"] == "http.response.start":
                 response_status = message["status"]

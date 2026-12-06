@@ -29,6 +29,24 @@ _FEATURE_FIELDS = {f.name for f in fields(ArticleFeatures)}
 
 @dataclass(frozen=True)
 class ReplayEvent:
+    """One judged (article, ticker) pair and when the daemon decided and entered it.
+
+    Attributes:
+        key: Judgment-archive key of the pair.
+        article_id: Article UUID as a string.
+        ticker: Six-digit KRX code.
+        name: Stock name.
+        market: Market of the stock (e.g. KOSPI/KOSDAQ), None if unknown.
+        sector: Sector of the stock, None if unknown.
+        title: Article title.
+        category: Article category, if any.
+        published_at: Article publish time.
+        decide_at: When the pair was judged (real or simulated).
+        batch_at: When the poll's signals are entered (just after its last judgment).
+        features: Stored v2 judgment fields (``ArticleFeatures`` keys plus extras).
+        source: Origin of the event, e.g. ``"archive"`` for days from the judgment archive.
+    """
+
     key: str
     article_id: str
     ticker: str
@@ -45,6 +63,16 @@ class ReplayEvent:
 
 
 def to_article(e: ReplayEvent) -> NewsArticle:
+    """Build the ``NewsArticle`` the live path would see for an event.
+
+    The title doubles as content; source and URL are fixed Toss placeholders.
+
+    Args:
+        e: The replay event.
+
+    Returns:
+        A news article tagged with the event's ticker only.
+    """
     return NewsArticle(
         id=UUID(e.article_id),
         title=e.title,
@@ -58,10 +86,24 @@ def to_article(e: ReplayEvent) -> NewsArticle:
 
 
 def features_of(e: ReplayEvent) -> ArticleFeatures:
+    """Rebuild the stored judgment as ``ArticleFeatures``, ignoring unknown keys.
+
+    Args:
+        e: The replay event.
+
+    Returns:
+        The judgment features.
+    """
     return ArticleFeatures(**{k: v for k, v in e.features.items() if k in _FEATURE_FIELDS})
 
 
 def dump_events(path: Path, events: list[ReplayEvent]) -> None:
+    """Write events as JSON lines, datetimes as ISO strings, creating parent directories.
+
+    Args:
+        path: Output JSONL file (overwritten).
+        events: Events to write.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as f:
         for e in events:
@@ -72,6 +114,14 @@ def dump_events(path: Path, events: list[ReplayEvent]) -> None:
 
 
 def load_events(path: Path) -> list[ReplayEvent]:
+    """Read events written by ``dump_events``.
+
+    Args:
+        path: JSONL file.
+
+    Returns:
+        The events in file order.
+    """
     out = []
     for line in path.open():
         row = json.loads(line)
@@ -84,6 +134,20 @@ def load_events(path: Path) -> list[ReplayEvent]:
 def events_from_archive(
     rows: list[dict], poll_times: list[dt.datetime], stocks: dict[str, StockInfo]
 ) -> list[ReplayEvent]:
+    """Events for live days from the daemon's judgment archive.
+
+    Keeps the first row with a v2 judgment per key, ordered by ``judged_at``. Each event's
+    ``batch_at`` is one second after the last judgment in the same poll.
+
+    Args:
+        rows: Judgment-archive rows (``key``, ``article_id``, ``ticker``, ``name``, ``title``,
+            ``published_at``, ``judged_at`` ISO strings, ``v2`` judgment, optional ``category``).
+        poll_times: Start times of the daemon's polls.
+        stocks: Known stocks by six-digit code, for market and sector.
+
+    Returns:
+        Events ordered by judgment time.
+    """
     first: dict[str, dict] = {}
     for r in rows:
         if r.get("v2") and r["key"] not in first:
@@ -92,6 +156,14 @@ def events_from_archive(
     polls = sorted(poll_times)
 
     def poll_of(ts: dt.datetime) -> int:
+        """Return the index of the last poll that started at or before ``ts``.
+
+        Args:
+            ts: Judgment time.
+
+        Returns:
+            Index into the sorted poll times (-1 if before the first poll).
+        """
         return bisect.bisect_right(polls, ts) - 1
 
     last_in_poll: dict[int, dt.datetime] = {}
@@ -123,6 +195,17 @@ def events_from_archive(
 
 
 def median_detect_delay(rows: list[dict]) -> dt.timedelta:
+    """Median publish-to-judgment delay over articles published at or after the first poll.
+
+    Args:
+        rows: Judgment-archive rows with ``published_at`` and ``judged_at`` ISO strings.
+
+    Returns:
+        The median delay.
+
+    Raises:
+        ValueError: If no article was published at or after ``FIRST_POLL``.
+    """
     delays = []
     for r in rows:
         pub = dt.datetime.fromisoformat(r["published_at"])
@@ -140,6 +223,22 @@ def schedule_detected(
     poll_every: dt.timedelta,
     judge_gap: dt.timedelta,
 ) -> dict[tuple[str, str], tuple[dt.datetime, dt.datetime]]:
+    """Simulate when the daemon would detect and judge articles on a day it did not run.
+
+    Each article is seen at ``max(publish + delay, first poll)`` and lands on the next poll
+    slot. Within a slot, pairs are judged ``judge_gap`` apart in publish order and the batch
+    is entered one second after the last judgment.
+
+    Args:
+        items: ``(article_id, ticker, published_at)`` triples.
+        day: Trading day.
+        delay: Detection delay (see ``median_detect_delay``).
+        poll_every: Poll interval.
+        judge_gap: Time between consecutive judgments within a poll.
+
+    Returns:
+        ``{(article_id, ticker): (decide_at, batch_at)}``.
+    """
     tz = items[0][2].tzinfo if items else None
     start = dt.datetime.combine(day, FIRST_POLL, tzinfo=tz)
     slots: dict[dt.datetime, list[tuple[str, str, dt.datetime]]] = {}

@@ -35,6 +35,16 @@ ExitPrice = Callable[[str, dt.datetime, float], float]
 
 @dataclass(frozen=True)
 class Trade:
+    """One forward round trip from the ledger.
+
+    Attributes:
+        day: Trading day (date of the exit submission).
+        ticker: Six-digit KRX code.
+        entry: Entry price in KRW.
+        exit: Exit price in KRW.
+        net_bp: Return in bp after subtracting the round-trip toll.
+    """
+
     day: dt.date
     ticker: str
     entry: float
@@ -47,7 +57,18 @@ def ledger_trades(
 ) -> list[Trade]:
     """장부 이벤트 → 거래. ``fill`` 이벤트(2026-10 부터 기록)가 있으면 실제 체결가를
     쓴다. 없으면 진입가 = 체결된 지정가(종이 브로커는 지정가에 체결), 청산가 =
-    ``exit_price(ticker, exit_ts, exit_limit)`` (보통 그 시각 봉 종가)."""
+    ``exit_price(ticker, exit_ts, exit_limit)`` (보통 그 시각 봉 종가).
+
+    Args:
+        events: Ledger events (``entry_submitted``, ``entry_resolved``, ``fill``,
+            ``exit_submitted`` ...) in ledger order.
+        exit_price: ``(ticker, naive exit time, fallback price) -> exit price`` used when no
+            exit ``fill`` event exists.
+        toll_bp: Round-trip cost in bp subtracted from each trade.
+
+    Returns:
+        Trades in order of their ``exit_submitted`` events.
+    """
     events = list(events)
     submitted = {e["order_id"]: e for e in events if e.get("event") == "entry_submitted"}
     filled = {e["order_id"] for e in events if e.get("event") == "entry_resolved"}
@@ -83,7 +104,15 @@ def drop_days_without_market(
 ) -> tuple[list[Trade], list[dt.date]]:
     """시장이 열리지 않은 날의 거래를 뺀다. 종이 브로커는 휴장일(추석 2026-09-24·25)에도
     지정가에 체결시키므로 장부에 가짜 거래가 남는다. 그날 거래 종목 전부에 분봉이 없으면
-    휴장으로 본다. 반환: (남은 거래, 뺀 날짜)."""
+    휴장으로 본다. 반환: (남은 거래, 뺀 날짜).
+
+    Args:
+        trades: Trades to filter.
+        has_bars: ``(ticker, day) -> bool``, whether the ticker has minute bars that day.
+
+    Returns:
+        ``(kept trades, dropped days sorted ascending)``.
+    """
     by_day: dict[dt.date, list[Trade]] = {}
     for t in trades:
         by_day.setdefault(t.day, []).append(t)
@@ -92,6 +121,14 @@ def drop_days_without_market(
 
 
 def _by_day(trades: Iterable[Trade]) -> dict[dt.date, list[float]]:
+    """Group net returns by trading day.
+
+    Args:
+        trades: Trades to group.
+
+    Returns:
+        ``{day: [net_bp, ...]}`` in trade order.
+    """
     d: dict[dt.date, list[float]] = {}
     for t in trades:
         d.setdefault(t.day, []).append(t.net_bp)
@@ -109,7 +146,21 @@ def gate_report(
     min_trades: int = 30,
 ) -> dict:
     """7개 게이트를 판정한다. ``control_by_day`` 는 그날 무작위 진입(같은 매수 풀에서
-    무작위 5종목) 거래당 평균 bp. ``n_trials`` 는 이 정책에 이르기까지 시도한 후보 수."""
+    무작위 5종목) 거래당 평균 bp. ``n_trials`` 는 이 정책에 이르기까지 시도한 후보 수.
+
+    Args:
+        trades: Forward trades (net of toll).
+        control_by_day: Random-entry control, mean net bp per trade by day.
+        n_trials: Number of candidate policies tried, for the deflated Sharpe.
+        seed: Seed for the bootstrap and permutation test.
+        n_boot: Day-cluster bootstrap resamples.
+        min_days: G7 minimum forward trading days.
+        min_trades: G7 minimum forward trades.
+
+    Returns:
+        ``days``, ``n_trades``, ``median_bp``, ``per_day_sum_bp``, ``gates`` (per-gate value
+        and ``ok``) and ``promote`` (all gates ok).
+    """
     rng = random.Random(seed)
     per = [t.net_bp for t in trades]
     days = sorted(_by_day(trades))

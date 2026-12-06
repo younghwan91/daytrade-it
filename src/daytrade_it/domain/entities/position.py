@@ -35,6 +35,15 @@ class Position(Entity):
 
         pydantic v2 의 Field 에는 `ne` 가 없다. `Field(ne=0)` 은 조용히 무시돼
         제약이 전혀 걸리지 않았다(경고만 났다). 검증기로 되살린다.
+
+        Args:
+            v: Candidate share quantity (positive = long, negative = short).
+
+        Returns:
+            The value unchanged.
+
+        Raises:
+            ValueError: If ``v`` is zero.
         """
         if v == 0:
             raise ValueError("quantity must not be zero")
@@ -42,7 +51,11 @@ class Position(Entity):
 
     @model_validator(mode="after")
     def compute_unrealized_pnl(self) -> "Position":
-        """Compute unrealized PnL if current price is set and not already computed."""
+        """Compute unrealized PnL if current price is set and not already computed.
+
+        Returns:
+            This position, with ``unrealized_pnl`` filled in when it was derivable.
+        """
         if self.current_price is not None and self.unrealized_pnl is None:
             price_diff = self.current_price - self.average_price
             # Use object.__setattr__ to avoid triggering validate_assignment
@@ -50,10 +63,12 @@ class Position(Entity):
         return self
 
     def __str__(self) -> str:
+        """Return a short label with LONG/SHORT, absolute quantity and code."""
         direction = "LONG" if self.is_long else "SHORT"
         return f"Position({direction} {abs(self.quantity)} {self.ticker.value})"
 
     def __repr__(self) -> str:
+        """Return a detailed representation with id, ticker, quantity and average price."""
         return (
             f"Position(id={self.id!r}, ticker={self.ticker!r}, "
             f"quantity={self.quantity!r}, average_price={self.average_price!r})"
@@ -92,14 +107,26 @@ class Position(Entity):
         return (self.unrealized_pnl / cost_basis) * 100
 
     def update_price(self, price: Decimal) -> None:
-        """Update current price and recalculate unrealized PnL."""
+        """Update current price and recalculate unrealized PnL.
+
+        Args:
+            price: New market price per share.
+        """
         self.current_price = price
         price_diff = price - self.average_price
         self.unrealized_pnl = price_diff * self.quantity
         self.touch()
 
     def add_to_position(self, quantity: Decimal, price: Decimal) -> None:
-        """Add shares to the position, updating average price."""
+        """Add shares to the position, updating average price.
+
+        Args:
+            quantity: Shares to add, signed in the position's direction.
+            price: Price per share of the added shares.
+
+        Raises:
+            ValueError: If ``quantity`` is zero or opposes the position's direction.
+        """
         if quantity == 0:
             raise ValueError("quantity must be non-zero")
 
@@ -123,7 +150,18 @@ class Position(Entity):
         self.bump_version()
 
     def reduce_position(self, quantity: Decimal) -> Decimal:
-        """Reduce position by given quantity, returns realized PnL."""
+        """Reduce position by given quantity, returns realized PnL.
+
+        Args:
+            quantity: Positive number of shares to remove.
+
+        Returns:
+            Realized PnL of the removed shares at ``current_price``; zero when no
+            current price is set.
+
+        Raises:
+            ValueError: If ``quantity`` is not positive or exceeds the position size.
+        """
         if quantity <= 0:
             raise ValueError("quantity must be positive")
 

@@ -85,13 +85,10 @@ def judged_at_to_kst(judged_at: dt.datetime) -> dt.datetime:
 # Row DTOs
 #
 # No existing domain entity (checked `domain/entities/`) matches these
-# shapes: `Stock` has no OHLCV fields, and the only `Bar`-named model in the
-# codebase (`infrastructure/external/polygon_client.py::Bar`) is a
-# Polygon-wire-format DTO — alias-mapped to Polygon's `o/h/l/c/v` JSON keys
-# and a Unix-ms timestamp, which does not fit these date-keyed KRW rows.
-# Rather than force either into KRX data, these are lightweight Pydantic
-# DTOs scoped to this client, following the same pattern this repo already
-# uses for `tiingo_client.NewsItem` and `polygon_client.Bar`/`Quote`.
+# shapes: `Stock` has no OHLCV fields, and the persistence `PriceBarModel`
+# is an ORM table of this repo's own DB, not a read DTO. These are
+# lightweight Pydantic DTOs scoped to this client, one per quant-airflow
+# table, holding date-keyed KRW rows as the DB returns them.
 # =============================================================================
 
 
@@ -265,7 +262,15 @@ class NewsJudgmentRow(BaseModel):
 
     @classmethod
     def from_raw(cls, *, judged_at: dt.datetime, **fields: Any) -> NewsJudgmentRow:
-        """Build from a raw DB row, deriving ``judged_at_kst`` from UTC."""
+        """Build from a raw DB row, deriving ``judged_at_kst`` from UTC.
+
+        Args:
+            judged_at: Raw ``news_judgments.judged_at`` (UTC).
+            **fields: The remaining model fields, by name.
+
+        Returns:
+            The row with ``judged_at_utc`` and ``judged_at_kst`` set.
+        """
         return cls(judged_at_utc=judged_at, judged_at_kst=judged_at_to_kst(judged_at), **fields)
 
 
@@ -337,6 +342,11 @@ class QuantAirflowDBClient:
         self._conn: Any | None = None
 
     def _resolve_settings(self) -> QuantAirflowDBSettings:
+        """Return the settings object, loading ``get_settings()`` lazily on first use.
+
+        Returns:
+            The explicit settings, or ``get_settings().quant_airflow_db`` (cached).
+        """
         if self._settings is not None:
             return self._settings
         from daytrade_it.shared.config import get_settings  # noqa: PLC0415
@@ -345,6 +355,11 @@ class QuantAirflowDBClient:
         return self._settings
 
     def _connection_kwargs(self) -> dict[str, Any]:
+        """Merge explicit constructor args over settings into ``psycopg2.connect`` kwargs.
+
+        Returns:
+            host/port/dbname/user/password/connect_timeout (seconds, int).
+        """
         settings = self._resolve_settings()
         return {
             "host": self._explicit["host"] or settings.host,
@@ -362,7 +377,8 @@ class QuantAirflowDBClient:
             The open psycopg2 connection.
 
         Raises:
-            DatabaseError: If the connection cannot be established.
+            DatabaseError: If the connection cannot be established, or the
+                configured ``statement_timeout`` cannot be set on it.
         """
         if self._conn is not None and not self._conn.closed:
             return self._conn
@@ -422,14 +438,36 @@ class QuantAirflowDBClient:
         self._conn = None
 
     def __enter__(self) -> QuantAirflowDBClient:
+        """Connect and enter the context.
+
+        Returns:
+            This client, already connected.
+
+        Raises:
+            DatabaseError: If the connection cannot be established.
+        """
         self.connect()
         return self
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        """Close the connection on context exit; exceptions are not suppressed.
+
+        Args:
+            exc_type: Exception type raised in the block, or None.
+            exc_val: Exception instance raised in the block, or None.
+            exc_tb: Traceback of the exception, or None.
+        """
         self.close()
 
     def ping(self) -> bool:
-        """Run ``SELECT 1`` to confirm connectivity. Used for reachability checks."""
+        """Run ``SELECT 1`` to confirm connectivity. Used for reachability checks.
+
+        Returns:
+            True if the server answered ``(1,)``.
+
+        Raises:
+            DatabaseError: If connecting or the query fails.
+        """
         conn = self.connect()
         try:
             with conn.cursor() as cur:
@@ -444,6 +482,19 @@ class QuantAirflowDBClient:
             ) from exc
 
     def _query(self, sql: str, params: tuple[Any, ...]) -> list[tuple[Any, ...]]:
+        """Run one parameterized read on the shared read-only connection.
+
+        Args:
+            sql: SQL with ``%s`` placeholders.
+            params: Values bound to the placeholders.
+
+        Returns:
+            All result rows as tuples.
+
+        Raises:
+            DatabaseError: If connecting or the query fails (including a
+                ``statement_timeout`` cancellation).
+        """
         conn = self.connect()
         try:
             with conn.cursor() as cur:
@@ -479,6 +530,9 @@ class QuantAirflowDBClient:
 
         Returns:
             Bars ordered by date ascending.
+
+        Raises:
+            DatabaseError: If connecting or the query fails.
         """
         where = ["code = %s"]
         params: list[Any] = [ticker.value]
@@ -522,6 +576,18 @@ class QuantAirflowDBClient:
         without a time zone, so the bounds are compared as-is (no ``AT TIME ZONE``). Minute
         bars are collected by scalp-it's 15:45 cron for its top-1400 universe; small caps
         outside it have none (returns ``None``).
+
+        Args:
+            ticker: KRX 6-digit code.
+            before: Exclusive upper bound date (KST session date).
+            lookback_days: Calendar days searched back from ``before``.
+
+        Returns:
+            The latest regular-session close in the window, or None if there is no
+            such bar or its close is NULL.
+
+        Raises:
+            DatabaseError: If connecting or the query fails.
         """
         sql = (
             "SELECT ts, close FROM minute_bars WHERE code = %s AND ts >= %s AND ts < %s "
@@ -555,8 +621,16 @@ class QuantAirflowDBClient:
         as-is (no ``AT TIME ZONE``). Sessions without regular-session minute bars (small caps
         outside scalp-it's top-1400 universe, holidays) are absent from the result.
 
+        Args:
+            ticker: KRX 6-digit code.
+            start: Inclusive first session date.
+            end: Inclusive last session date.
+
         Returns:
             Sessions ordered by date ascending.
+
+        Raises:
+            DatabaseError: If connecting or the query fails.
         """
         sql = (
             "SELECT ts::date, max(high), min(low), (array_agg(close ORDER BY ts DESC))[1], "
@@ -588,7 +662,14 @@ class QuantAirflowDBClient:
     # -------------------------------------------------------------------
 
     def get_stock_master(self) -> dict[str, StockInfo]:
-        """All listed stocks keyed by code (``stocks`` table, ~2.6k rows)."""
+        """All listed stocks keyed by code (``stocks`` table, ~2.6k rows).
+
+        Returns:
+            ``StockInfo`` per 6-digit code.
+
+        Raises:
+            DatabaseError: If connecting or the query fails.
+        """
         rows = self._query("SELECT code, name, market, sector FROM stocks", ())
         return {r[0]: StockInfo(code=r[0], name=r[1], market=r[2], sector=r[3]) for r in rows}
 
@@ -597,7 +678,17 @@ class QuantAirflowDBClient:
     # -------------------------------------------------------------------
 
     def get_latest_supply_demand(self, ticker: Ticker) -> SupplyDemandRow | None:
-        """Fetch the most recent ``supply_demand`` row for `ticker`."""
+        """Fetch the most recent ``supply_demand`` row for `ticker`.
+
+        Args:
+            ticker: KRX 6-digit code.
+
+        Returns:
+            The row with the latest ``date``, or None if the code has no rows.
+
+        Raises:
+            DatabaseError: If connecting or the query fails.
+        """
         sql = (
             "SELECT code, date, close, flu_rt, acc_trde_qty, individual, "
             "foreign_, institution, source FROM supply_demand "
@@ -630,6 +721,12 @@ class QuantAirflowDBClient:
             sector_code: quant-airflow sector code (e.g. ``"001"`` = KOSPI
                 composite, ``"101"`` = KOSDAQ composite) — not a `Ticker`,
                 sector codes are not stock codes.
+
+        Returns:
+            The row with the latest ``date`` (OHLC as index points x 100), or None.
+
+        Raises:
+            DatabaseError: If connecting or the query fails.
         """
         sql = (
             "SELECT code, name, date, open, high, low, close, volume, trade_value "
@@ -697,6 +794,9 @@ class QuantAirflowDBClient:
 
         Returns:
             One row per ``period``, ordered by period ascending.
+
+        Raises:
+            DatabaseError: If connecting or the query fails.
         """
         cols = (
             "e.code, e.period, e.avail_date, e.netinc, e.netinc_prior, e.revenue, "
@@ -746,7 +846,17 @@ class QuantAirflowDBClient:
     # -------------------------------------------------------------------
 
     def get_consensus(self, ticker: Ticker) -> list[ConsensusRow]:
-        """Fetch all consensus snapshots for `ticker`, ordered by date ascending."""
+        """Fetch all consensus snapshots for `ticker`, ordered by date ascending.
+
+        Args:
+            ticker: KRX 6-digit code.
+
+        Returns:
+            Snapshots ordered by date ascending (empty if none).
+
+        Raises:
+            DatabaseError: If connecting or the query fails.
+        """
         sql = (
             "SELECT code, date, target_mean, recomm_mean, base_date, fwd_eps, "
             "prev_eps, est_year FROM consensus WHERE code = %s ORDER BY date ASC"
@@ -767,7 +877,17 @@ class QuantAirflowDBClient:
         ]
 
     def get_latest_consensus(self, ticker: Ticker) -> ConsensusRow | None:
-        """Fetch the most recent consensus snapshot for `ticker`."""
+        """Fetch the most recent consensus snapshot for `ticker`.
+
+        Args:
+            ticker: KRX 6-digit code.
+
+        Returns:
+            The latest snapshot by date, or None if there is none.
+
+        Raises:
+            DatabaseError: If connecting or the query fails.
+        """
         rows = self.get_consensus(ticker)
         return rows[-1] if rows else None
 
@@ -800,6 +920,9 @@ class QuantAirflowDBClient:
             Rows ordered by ``judged_at`` descending (most recent first),
             each with both `judged_at_utc` (raw) and `judged_at_kst`
             (converted) populated.
+
+        Raises:
+            DatabaseError: If connecting or the query fails.
         """
         where = ["ticker = %s"]
         params: list[Any] = [ticker.value]
@@ -836,6 +959,14 @@ class QuantAirflowDBClient:
 
     @staticmethod
     def _kst_to_utc(value: dt.datetime) -> dt.datetime:
+        """Convert a KST datetime to UTC for comparison with ``judged_at``.
+
+        Args:
+            value: KST time; a naive value is taken as KST wall time.
+
+        Returns:
+            The same instant in UTC.
+        """
         aware = value if value.tzinfo is not None else value.replace(tzinfo=KST)
         return aware.astimezone(UTC)
 

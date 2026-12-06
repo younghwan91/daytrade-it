@@ -29,7 +29,13 @@ _BASIS_KEYS = ("prev_close", "prev_close_date", "prev_close_source")
 
 @dataclass(frozen=True)
 class EntryCandidate:
-    """A persisted-signal-to-be with the two numbers `rank_batch` orders by."""
+    """A persisted-signal-to-be with the two numbers `rank_batch` orders by.
+
+    Attributes:
+        signal: The composite BUY signal (news + no-chase confirmation).
+        surprise: The judge's surprise level for the article.
+        score: The news sentiment score.
+    """
 
     signal: TradingSignal
     surprise: int
@@ -47,6 +53,17 @@ def tradable_tickers(
 
     Mirrors `news_signal_poller.process_article`: published before the previous
     session closed means that session already had the chance to trade it.
+
+    Args:
+        article: The news article with its tagged tickers.
+        stocks: Known stocks by six-digit code.
+        stale_before: Articles published before this are stale (previous session close).
+        expires_at: End of the entry window; nothing is tradable at or after it.
+        now: Current time.
+
+    Returns:
+        ``(ticker, stock)`` pairs for the article's tickers found in ``stocks``; empty when the
+        article is stale or the window has closed.
     """
     if article.published_at < stale_before or now >= expires_at:
         return []
@@ -67,6 +84,22 @@ def build_entry_candidate(
     Broker/DB errors from the no-chase filter propagate: the caller logs them
     (`news_signal_poller: entry filter failed` live, `replay: entry filter
     failed` in replay) and treats the pair as no entry.
+
+    Args:
+        article: The judged article.
+        ticker: The ticker of the (article, ticker) pair.
+        features: The LLM judgment for the pair.
+        broker: Broker used by the no-chase filter for the current price.
+        db_client: Market-data client used by the no-chase filter for the previous close.
+        gen: Signal generator that builds and combines the news and entry signals.
+        expires_at: Signal expiry (end of the entry window).
+
+    Returns:
+        The entry candidate, or None when the pair is not bullish, produces no news signal,
+        fails the no-chase filter or does not combine.
+
+    Raises:
+        Exception: Broker and database errors from the no-chase filter propagate unchanged.
     """
     sentiment = features.to_sentiment()
     # Entries are BUY-only: KRX retail can't short, and no SELL-side rule

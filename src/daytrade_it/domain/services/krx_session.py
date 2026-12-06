@@ -28,7 +28,16 @@ REGULAR_END = dt.time(15, 33)
 def last_regular_closes[P](
     rows: Iterable[tuple[str, dt.datetime, P]], day: dt.date
 ) -> dict[str, tuple[P, dt.date]]:
-    """``(code, ts, close)`` 분봉 행에서 종목별로 `day` 이전 마지막 정규장 봉의 (종가, 날짜). ts 는 KST naive."""
+    """``(code, ts, close)`` 분봉 행에서 종목별로 `day` 이전 마지막 정규장 봉의 (종가, 날짜). ts 는 KST naive.
+
+    Args:
+        rows: Minute-bar rows as ``(code, ts, close)``; ``ts`` is a naive KST datetime.
+        day: Session date; only bars dated strictly before it are considered.
+
+    Returns:
+        Per ticker code, the close and date of the last regular-session bar
+        (``REGULAR_OPEN <= ts.time() < REGULAR_END``) before ``day``.
+    """
     best: dict[str, tuple[dt.datetime, P]] = {}
     for code, ts, close in rows:
         if ts.date() >= day or not (REGULAR_OPEN <= ts.time() < REGULAR_END):

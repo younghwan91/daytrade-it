@@ -140,6 +140,11 @@ DETAIL_HTTP_HEADERS = {
 
 
 def kill_switch_active() -> bool:
+    """Whether the live kill switch `data/live_STOP` is active.
+
+    Returns:
+        True when new signals and entries must stop.
+    """
     return stop_file_active(KILL_SWITCH_PATH)
 
 
@@ -190,6 +195,12 @@ def _pin_for_tick_collection(code: str, *, held: bool = False) -> None:
 
     `held=True`(실제로 담은 종목)는 종가까지 둔다 -- 청산 판단은 구독이 이미
     warm-up 된 상태라 미시구조를 실제로 쓸 수 있는 유일한 자리다.
+
+    Write failures are logged and swallowed: tick collection must never block trading.
+
+    Args:
+        code: Six-digit KRX code to pin.
+        held: True for a position the trader holds; it stays pinned until 15:30 KST.
     """
     global _pin_day
     now = dt.datetime.now(KST)
@@ -271,6 +282,12 @@ class JudgmentLog:
     """
 
     def __init__(self, directory: Path, day: dt.date) -> None:
+        """Open the day's log and load the keys already judged.
+
+        Args:
+            directory: Judgment log directory.
+            day: Trading day (file `<directory>/<YYYY-MM-DD>.jsonl`).
+        """
         self._path = directory / f"{day.isoformat()}.jsonl"
         self._keys: set[str] = set()
         if self._path.exists():
@@ -278,9 +295,23 @@ class JudgmentLog:
                 self._keys.add(json.loads(line)["key"])
 
     def seen(self, key: str) -> bool:
+        """Whether a pair was already logged today.
+
+        Args:
+            key: Pair key `<article id>|<ticker>`.
+
+        Returns:
+            True if the key is in today's log.
+        """
         return key in self._keys
 
     def append(self, key: str, record: dict) -> None:
+        """Append one judgment row and mark its key seen.
+
+        Args:
+            key: Pair key `<article id>|<ticker>`.
+            record: Row fields (serialised with ``default=str``).
+        """
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self._path.open("a") as f:
             f.write(json.dumps({"key": key, **record}, ensure_ascii=False, default=str) + "\n")
@@ -288,6 +319,14 @@ class JudgmentLog:
 
 
 def session_close_kst(day: dt.date) -> dt.datetime:
+    """Signal expiry for a session: `SESSION_CLOSE` (15:20) KST on `day`.
+
+    Args:
+        day: Session date.
+
+    Returns:
+        Timezone-aware KST datetime.
+    """
     return dt.datetime.combine(day, SESSION_CLOSE, tzinfo=KST)
 
 
@@ -314,6 +353,23 @@ async def process_pair(
 
     `paper_seen` (paper mode only): dedup in this set instead of the signal DB,
     and never persist -- live's dedup state must not see paper signals.
+
+    Args:
+        article: The polled article.
+        ticker: The tagged company of the pair.
+        stock: Stock master row for ``ticker``.
+        claude: News judge client.
+        broker: Broker used by the no-chase filter.
+        db_client: kr_quant client used by the no-chase filter.
+        gen: Signal generator.
+        db: gptquant database for signal dedup and persistence (unused in paper mode).
+        expires_at: Signal expiry (today's session close).
+        trader: Auto trader, or None when not executing.
+        judgments: Today's judgment log.
+        full_body_text: Full article body for the v4 shadow judgment, if fetched.
+        pending: If given, BUYs are appended as ``(signal, surprise, score)`` for
+            ``enter_batch`` instead of being entered at once.
+        paper_seen: Paper-mode in-memory dedup set; None in live mode.
     """
     pair_key = f"{article.id}|{ticker.value}"
     if judgments.seen(pair_key):
@@ -531,7 +587,12 @@ async def process_pair(
 
 
 async def enter_batch(trader: AutoTrader, pending: list) -> None:
-    """Enter one poll's signals in `rank_batch` order; one failure never stops the rest."""
+    """Enter one poll's signals in `rank_batch` order; one failure never stops the rest.
+
+    Args:
+        trader: The auto trader.
+        pending: ``(signal, surprise, score)`` triples collected by ``process_pair``.
+    """
     ranked = rank_batch(pending)
     logger.info(
         "news_signal_poller: entering batch by surprise", order=[s.ticker.value for s in ranked]
@@ -550,6 +611,19 @@ async def process_article(
     expires_at: dt.datetime,
     **deps: object,
 ) -> None:
+    """Judge every known tagged company of a fresh article during the session.
+
+    Fetches and archives the article detail (full body) under `data/toss_detail/` first.
+    Errors from the detail fetch or archive propagate to the poll loop, which logs them.
+
+    Args:
+        article: The polled article.
+        stocks: Stock master by six-digit code.
+        stale_before: Articles published before this (previous session close) are skipped.
+        expires_at: Signal expiry; nothing is judged at or after it.
+        **deps: ``http`` (httpx client for the detail fetch) plus the remaining
+            ``process_pair`` keyword arguments.
+    """
     # Published before the previous session closed: that session already
     # had the chance to trade it, and the eval never measured such articles
     # (every labeled pair traded on its first session after publication).
@@ -590,7 +664,19 @@ async def run(
     exits_until: dt.time = EXITS_UNTIL,
     paper: bool = False,
 ) -> None:
-    """Hold this mode's single-instance lock, then poll/trade until the stop time."""
+    """Hold this mode's single-instance lock, then poll/trade until the stop time.
+
+    Returns without doing anything (after an ERROR log) if another poller of the same
+    mode holds the lock.
+
+    Args:
+        once: Poll once and return.
+        stop_at: Stop news polling at this KST time.
+        execute: Hand persisted BUY signals to ``AutoTrader``.
+        confirm_real: Send real orders (requires ``execute``).
+        exits_until: With a trader, keep managing exits until this KST time.
+        paper: Paper orders on real quotes, with paper lock, ledger and kill switch.
+    """
     lock_path = PAPER_POLLER_LOCK_PATH if paper else POLLER_LOCK_PATH
     lock = InstanceLock(lock_path)
     try:
@@ -637,6 +723,11 @@ def log_no_chase_basis(
     The diagnostic query is best-effort: a DB error is logged and startup goes on --
     raising here killed `_run_locked` and the daemon wrapper restarted it every 5 s,
     reconnecting Kiwoom each time without a disconnect.
+
+    Args:
+        db_client: kr_quant client.
+        today: Today's date (decides regular vs daily basis).
+        prior_session: The previous trading day.
     """
     logger.info(
         "news_signal_poller: no-chase basis",
@@ -672,6 +763,20 @@ async def _run_locked(
     exits_until: dt.time,
     paper: bool,
 ) -> None:
+    """Build the clients and run the poll/manage loop; called with the instance lock held.
+
+    Args:
+        once: Poll once and return.
+        stop_at: Stop news polling at this KST time.
+        execute: Hand persisted BUY signals to ``AutoTrader``.
+        confirm_real: Send real orders (requires ``execute``).
+        exits_until: With a trader, keep managing exits until this KST time.
+        paper: Paper orders on real quotes, with paper ledger, judgments and kill switch.
+
+    Raises:
+        KeyError: If ``GPTQ_DATABASE_URL``, ``KIWOOM_APP_KEY`` or ``KIWOOM_APP_SECRET`` is
+            not set.
+    """
     db = DatabaseManager(database_url=os.environ["GPTQ_DATABASE_URL"])
     api = KiwoomAPI(
         app_key=os.environ["KIWOOM_APP_KEY"],
@@ -874,11 +979,27 @@ async def _run_locked(
 
 
 def _parse_time(value: str) -> dt.time:
+    """Parse an `HH:MM` command-line time.
+
+    Args:
+        value: Time string.
+
+    Returns:
+        The time.
+
+    Raises:
+        ValueError: If ``value`` is not `HH:MM` with a valid hour and minute.
+    """
     hour, minute = value.split(":")
     return dt.time(int(hour), int(minute))
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line parser.
+
+    Returns:
+        The parser (the module docstring is its description).
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="Poll once and exit (for testing/cron)")
     parser.add_argument(
@@ -914,6 +1035,19 @@ def build_parser() -> argparse.ArgumentParser:
 def parse_args(
     parser: argparse.ArgumentParser, argv: list[str] | None = None
 ) -> argparse.Namespace:
+    """Parse and cross-check the flags.
+
+    Args:
+        parser: Parser from ``build_parser``.
+        argv: Arguments; None reads ``sys.argv``.
+
+    Returns:
+        The parsed arguments.
+
+    Raises:
+        SystemExit: If parsing fails or the flags conflict (``--confirm-real`` or
+            ``--paper`` without ``--execute``, or ``--paper`` with ``--confirm-real``).
+    """
     args = parser.parse_args(argv)
     if args.confirm_real and not args.execute:
         parser.error("--confirm-real requires --execute")
@@ -925,6 +1059,7 @@ def parse_args(
 
 
 def main() -> None:
+    """Parse the command line and run the daemon."""
     args = parse_args(build_parser())
     asyncio.run(
         run(
