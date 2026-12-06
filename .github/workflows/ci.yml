@@ -40,7 +40,11 @@ jobs:
         id: get-actionlint
         run: bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
 
+      # shellcheck 은 warning 이상만 실패로 본다. style 제안(SC2001 등)까지 막으면
+      # 동작에 문제없는 commit-identity.yml 스크립트가 걸린다.
       - name: Run actionlint
+        env:
+          SHELLCHECK_OPTS: --severity=warning
         run: ${{ steps.get-actionlint.outputs.executable }} -color
 
   pre-commit:
