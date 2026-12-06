@@ -110,6 +110,9 @@ def get_database_manager(
 ) -> DatabaseManager:
     """Get or create the global database manager.
 
+    The arguments are used only when the manager is first created; later calls
+    return the existing manager unchanged.
+
     Args:
         database_url: Database connection URL
         echo: Whether to echo SQL statements

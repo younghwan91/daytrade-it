@@ -76,7 +76,11 @@ class NewsArticleModel(Base):
     )
 
     def to_entity(self) -> NewsArticle:
-        """Convert ORM model to domain entity."""
+        """Convert ORM model to domain entity.
+
+        Returns:
+            The domain ``NewsArticle``.
+        """
         sentiment = None
         if (
             self.sentiment_score is not None
@@ -107,7 +111,14 @@ class NewsArticleModel(Base):
 
     @classmethod
     def from_entity(cls, entity: NewsArticle) -> "NewsArticleModel":
-        """Create ORM model from domain entity."""
+        """Create ORM model from domain entity.
+
+        Args:
+            entity: Domain ``NewsArticle`` to persist.
+
+        Returns:
+            A new, unattached ORM model with the same id.
+        """
         return cls(
             id=entity.id,
             created_at=entity.created_at,
@@ -158,7 +169,11 @@ class TradingSignalModel(Base):
     )
 
     def to_entity(self) -> TradingSignal:
-        """Convert ORM model to domain entity."""
+        """Convert ORM model to domain entity.
+
+        Returns:
+            The domain ``TradingSignal``.
+        """
         return TradingSignal(
             id=self.id,
             created_at=self.created_at,
@@ -178,7 +193,14 @@ class TradingSignalModel(Base):
 
     @classmethod
     def from_entity(cls, entity: TradingSignal) -> "TradingSignalModel":
-        """Create ORM model from domain entity."""
+        """Create ORM model from domain entity.
+
+        Args:
+            entity: Domain ``TradingSignal`` to persist.
+
+        Returns:
+            A new, unattached ORM model with the same id.
+        """
         return cls(
             id=entity.id,
             created_at=entity.created_at,
@@ -228,7 +250,11 @@ class TradeModel(Base):
     )
 
     def to_entity(self) -> Trade:
-        """Convert ORM model to domain entity."""
+        """Convert ORM model to domain entity.
+
+        Returns:
+            The domain ``Trade``.
+        """
         return Trade(
             id=self.id,
             created_at=self.created_at,
@@ -249,7 +275,14 @@ class TradeModel(Base):
 
     @classmethod
     def from_entity(cls, entity: Trade) -> "TradeModel":
-        """Create ORM model from domain entity."""
+        """Create ORM model from domain entity.
+
+        Args:
+            entity: Domain ``Trade`` to persist.
+
+        Returns:
+            A new, unattached ORM model with the same id.
+        """
         return cls(
             id=entity.id,
             created_at=entity.created_at,
@@ -292,7 +325,11 @@ class PositionModel(Base):
     )
 
     def to_entity(self) -> Position:
-        """Convert ORM model to domain entity."""
+        """Convert ORM model to domain entity.
+
+        Returns:
+            The domain ``Position``.
+        """
         return Position(
             id=self.id,
             created_at=self.created_at,
@@ -308,7 +345,14 @@ class PositionModel(Base):
 
     @classmethod
     def from_entity(cls, entity: Position) -> "PositionModel":
-        """Create ORM model from domain entity."""
+        """Create ORM model from domain entity.
+
+        Args:
+            entity: Domain ``Position`` to persist.
+
+        Returns:
+            A new, unattached ORM model with the same id.
+        """
         return cls(
             id=entity.id,
             created_at=entity.created_at,
@@ -349,7 +393,11 @@ class PriceBarModel(Base):
     )
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for easy consumption."""
+        """Convert to dictionary for easy consumption.
+
+        Returns:
+            Column name -> value (prices as ``Decimal``).
+        """
         return {
             "id": self.id,
             "ticker": self.ticker,
@@ -365,7 +413,20 @@ class PriceBarModel(Base):
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "PriceBarModel":
-        """Create from dictionary."""
+        """Create from dictionary.
+
+        Args:
+            data: Bar with ``ticker``, ``timestamp``, ``open``/``high``/``low``/``close``,
+                ``volume`` and optional ``id`` (new uuid4 if absent), ``vwap`` (None if
+                falsy) and ``timeframe`` (default ``"1d"``). Prices go through
+                ``Decimal(str(...))``.
+
+        Returns:
+            A new, unattached ``PriceBarModel``.
+
+        Raises:
+            KeyError: If a required key is missing.
+        """
         from uuid import uuid4
 
         return cls(
