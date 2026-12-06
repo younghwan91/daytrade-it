@@ -17,7 +17,11 @@ from forward_gate import (  # noqa: E402
     DB_CONNECT_TIMEOUT_S,
     LEDGER_CHOICES,
     LEDGER_DIRS,
+    OFFICIAL_LEDGERS,
+    OUT,
+    REGULAR_OUT,
     collect_trades,
+    output_dirs,
     random_control,
     select_ledgers,
     withhold_on_unreadable,
@@ -192,3 +196,32 @@ def test_report_names_the_inputs_overlap_and_unreadable_lines(tmp_path: Path) ->
     assert "auto_trader/2026-10-13.jsonl lines [2]" in md
     saved = json.loads((tmp_path / "out" / "latest.json").read_text())
     assert saved["unreadable_lines"] == {"auto_trader/2026-10-13.jsonl": [2]}
+
+
+def test_only_the_both_run_writes_the_official_reports(tmp_path: Path) -> None:
+    """amend3: a live- or paper-only subset must never land in the resume-condition file."""
+    assert OFFICIAL_LEDGERS == "both"
+    assert output_dirs("both") == (OUT, REGULAR_OUT)
+    out, regular_out = tmp_path / "forward_gate", tmp_path / "forward_gate" / "regular_close"
+    for kind in ("live", "paper"):
+        assert output_dirs(kind, out, regular_out) == (out / kind, regular_out / kind)
+
+    rep = {
+        "generated_at": "2026-10-15T15:50:00",
+        "since": "2026-10-13",
+        "days": ["2026-10-13"],
+        "n_trades": 1,
+        "median_bp": 63.3,
+        "promote": True,
+        "gates": {"G7_sample": {"value": 1, "ok": False}},
+        "per_day_sum_bp": {"2026-10-13": 63.3},
+        "ledgers": "paper",
+        "ledger_overlap_days": [],
+    }
+    withhold_on_unreadable(rep, {})
+    for d in output_dirs("paper", out, regular_out):
+        write_report(rep, d)
+    assert not (out / "latest.json").exists()
+    assert not (regular_out / "latest.json").exists()
+    assert (out / "paper" / "latest.json").exists()
+    assert (regular_out / "paper" / "latest.json").exists()

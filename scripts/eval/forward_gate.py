@@ -3,7 +3,12 @@
 
     uv run python scripts/eval/forward_gate.py            # 실매매+종이 장부 전체 + 정규장 기준 구간
     uv run python scripts/eval/forward_gate.py --since 2026-09-21 --n-trials 200
-    uv run python scripts/eval/forward_gate.py --ledgers paper   # 종이 장부만
+    uv run python scripts/eval/forward_gate.py --ledgers paper   # 종이 장부만 → paper/ 아래, 기록용
+
+공식 출력(`latest.*`, 재개 조건 파일)은 `--ledgers both`(기본, 크론)만 쓴다. 판정은 그 실행의
+정규장 기준 구간 보고서로만, G7 을 채운 뒤에 한다. 장부·판정 파일을 손으로 고쳤으면 새 amend
+파일(수정 전·후 내용 + 브로커 체결 기록) 없이는 그 보고서로 판정하지 않는다
+(`docs/research/frozen/2026-10-13-no-chase-regular-close-amend3.json`).
 
 입력(`LEDGER_DIRS`, 이 네 디렉터리만 -- glob 으로 합치지 않는다): 거래 장부
 data/auto_trader/(실매매)·data/auto_trader_paper/(종이) 의 YYYY-MM-DD.jsonl, 무작위 대조용
@@ -71,6 +76,10 @@ LEDGER_CHOICES: dict[str, tuple[str, ...]] = {
 #: DB 연결 대기 상한(초). 없으면 DB 가 응답하지 않을 때 15:50 크론이 멈춘다(#20). 레포 관례
 #: (replay_parity·build_replay_events·preopen_check)와 같다.
 DB_CONNECT_TIMEOUT_S = 5
+
+#: 공식 출력(`OUT/latest.*`·`REGULAR_OUT/latest.*`, 재개 조건 파일)을 쓰는 유일한 `--ledgers` 값.
+#: 다른 값의 부분집합 결과는 `<출력>/<ledgers>/` 아래에만 쓰는 기록용이다(amend3).
+OFFICIAL_LEDGERS = "both"
 
 
 def _dsn() -> str:
@@ -271,6 +280,19 @@ def gate_since(
     return rep
 
 
+def output_dirs(
+    ledgers: str, out: Path = OUT, regular_out: Path = REGULAR_OUT
+) -> tuple[Path, Path]:
+    """`--ledgers` 값의 (전체 구간, 정규장 구간) 출력 디렉터리.
+
+    `OFFICIAL_LEDGERS`(both)만 공식 경로에 쓴다. live·paper 는 `<out>/<ledgers>/`·
+    `<regular_out>/<ledgers>/` -- 부분집합 결과가 재개 조건 파일을 덮어쓰지 않게(amend3).
+    """
+    if ledgers == OFFICIAL_LEDGERS:
+        return out, regular_out
+    return out / ledgers, regular_out / ledgers
+
+
 def write_report(rep: dict, out: Path, label: str = "") -> str:
     """`out/latest.json`·`out/latest.md`·`out/<오늘>.md` 를 쓰고 md 를 돌려준다."""
     lines = [
@@ -330,10 +352,12 @@ def main() -> int:
     )
     args = ap.parse_args()
 
+    out, regular_out = output_dirs(args.ledgers)
+    tag = "" if args.ledgers == OFFICIAL_LEDGERS else f" [{args.ledgers} only, record-only]"
     conn = psycopg2.connect(_dsn(), connect_timeout=DB_CONNECT_TIMEOUT_S)
     bars = Bars(conn.cursor())
     rep = gate_since(bars, args.since, n_trials=args.n_trials, seed=args.seed, ledgers=args.ledgers)
-    print(write_report(rep, OUT))
+    print(write_report(rep, out, tag))
     if not args.no_regular_segment:
         seg = gate_since(
             bars,
@@ -343,7 +367,7 @@ def main() -> int:
             ledgers=args.ledgers,
         )
         print()
-        print(write_report(seg, REGULAR_OUT, " (R17 regular close)"))
+        print(write_report(seg, regular_out, f" (R17 regular close){tag}"))
     return 0
 
 
