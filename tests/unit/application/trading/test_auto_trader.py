@@ -915,7 +915,12 @@ async def test_flat_ticker_frees_its_concurrent_position_slot(tmp_path: Path) ->
                 "limit": "70000",
                 "attempt": 0,
             },
-            {"ts": ts("10:31"), "event": "exit_resolved", "ticker": "000001", "order_id": "L1-exit"},
+            {
+                "ts": ts("10:31"),
+                "event": "exit_resolved",
+                "ticker": "000001",
+                "order_id": "L1-exit",
+            },
         ],
     )
     broker, clock = FakeBroker(), Clock("11:00")
