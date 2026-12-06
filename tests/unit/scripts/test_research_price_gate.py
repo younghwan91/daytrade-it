@@ -95,7 +95,7 @@ def test_research_scripts_do_not_feed_daily_closes_into_limit_or_chase() -> None
     bad = {
         p.name: v
         for p in _research_files()
-        if p.name not in ALLOWED and (v := violations(p.read_text()))
+        if p.name not in ALLOWED and (v := violations(p.read_text(encoding="utf-8")))
     }
     assert not bad, bad
 
@@ -106,7 +106,9 @@ def test_allowlist_is_live() -> None:
     for name, why in ALLOWED.items():
         assert why.strip()
         assert name in names, f"{name} 가 없다 — ALLOWED 에서 뺀다"
-        assert violations(names[name].read_text()), f"{name} 는 이제 규칙에 안 걸린다 — 뺀다"
+        assert violations(names[name].read_text(encoding="utf-8")), (
+            f"{name} 는 이제 규칙에 안 걸린다 — 뺀다"
+        )
 
 
 # -- 위반 주입: 규칙이 죽으면 이 테스트들이 빨개진다 -----------------------------------------
@@ -169,6 +171,6 @@ def test_comments_and_unrelated_daily_reads_pass() -> None:
 
 @pytest.mark.parametrize("name", ["rr_entry_filter.py", "volume_entry.py"])
 def test_fixed_scripts_use_the_gate(name: str) -> None:
-    src = (REPO / "scripts" / "eval" / name).read_text()
+    src = (REPO / "scripts" / "eval" / name).read_text(encoding="utf-8")
     assert "from krx_session import regular_daily" in src
     assert violations(src) == []

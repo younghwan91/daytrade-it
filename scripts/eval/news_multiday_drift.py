@@ -122,7 +122,7 @@ def db_url(env_path: Path) -> str:
     url = os.environ.get("KR_QUANT_DB")
     if url:
         return url
-    for line in env_path.read_text().splitlines():
+    for line in env_path.read_text(encoding="utf-8").splitlines():
         if line.startswith("KR_QUANT_DB="):
             return line.split("=", 1)[1].strip().strip('"')
     raise SystemExit("KR_QUANT_DB 가 없다 (환경 또는 --db-env)")
@@ -442,10 +442,11 @@ def main() -> None:
     cells.to_csv(args.out / "cells.csv", index=False)
     pd.DataFrame(results["deciles"]).to_csv(args.out / "deciles.csv", index=False)
     (args.out / "results.json").write_text(
-        json.dumps(results, ensure_ascii=False, indent=1, default=float)
+        json.dumps(results, ensure_ascii=False, indent=1, default=float),
+        encoding="utf-8",
     )
     news.drop(columns=["decide_t"]).to_csv(args.out / "news_code_days.csv", index=False)
-    (args.out / "summary.md").write_text(render(results))
+    (args.out / "summary.md").write_text(render(results), encoding="utf-8")
     log(f"wrote {args.out}")
     print(render(results))
 

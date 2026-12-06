@@ -117,11 +117,17 @@ select = [
     # (D2xx/D4xx formatting) are not enforced. ANN401 (Any) is allowed.
     "D101", "D102", "D103", "D106", "D417", "D419",
     "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN206",
+    # open()·read_text()·write_text() need encoding=: the Windows default codec (cp949, cp1252)
+    # raises UnicodeDecodeError on Korean text. Still a preview rule, hence the two flags below.
+    "PLW1514",
 ]
 ignore = [
     "E501",   # line too long (handled by formatter)
     "B008",   # do not perform function calls in argument defaults
 ]
+# Only preview rules named in select (PLW1514) are enabled, not every preview rule.
+preview = true
+explicit-preview-rules = true
 
 [tool.ruff.lint.per-file-ignores]
 # FastAPI·MCP 의 인자는 프레임워크가 주입한다(Depends/Query/Body). 함수 본문에서
@@ -132,6 +138,8 @@ ignore = [
 # Research measurement scripts are tied to pre-registration commits and spikes
 # are one-offs; the docstring/type-hint gate covers src/ and the live poller.
 "scripts/eval/**" = ["D", "ANN"]
+# prepare.py is sha256-pinned in autoresearch MANIFEST.json (prereg tag); editing it voids the run.
+"scripts/eval/autoresearch/prepare.py" = ["D", "ANN", "PLW1514"]
 "scripts/research/**" = ["D", "ANN"]
 "scripts/spikes/**" = ["D", "ANN"]
 "scripts/demo_cost_wall.py" = ["D", "ANN"]

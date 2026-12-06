@@ -143,7 +143,7 @@ def full_body(article_id: str) -> str | None:
     path = TOSS_DETAIL_DIR / f"{article_id.replace(':', '_')}.json"
     if not path.exists():
         return None
-    detail = json.loads(path.read_text())
+    detail = json.loads(path.read_text(encoding="utf-8"))
     parts = [
         block.get("content") or ""
         for block in detail.get("content", [])
@@ -272,7 +272,7 @@ async def judge_all(rows: list[dict], variant: str, model: str) -> list[Scored]:
     cache_path = CACHE_DIR / f"{variant}__{model}.jsonl"
     cache: dict[str, dict] = {}
     if cache_path.exists():
-        for line in cache_path.open():
+        for line in cache_path.open(encoding="utf-8"):
             rec = json.loads(line)
             cache[rec["key"]] = rec["judgment"]
 
@@ -314,7 +314,7 @@ async def judge_all(rows: list[dict], variant: str, model: str) -> list[Scored]:
                         resp.raise_for_status()
                         text = response_text(resp.json())
                         cache[key] = extract_json(text)
-                        with cache_path.open("a") as f:
+                        with cache_path.open("a", encoding="utf-8") as f:
                             f.write(
                                 json.dumps({"key": key, "judgment": cache[key]}, ensure_ascii=False)
                                 + "\n"
@@ -378,7 +378,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    rows = [json.loads(line) for line in EVAL_SET.open()]
+    rows = [json.loads(line) for line in EVAL_SET.open(encoding="utf-8")]
     global DEV_END  # noqa: PLW0603
     for variant in args.variants.split(","):
         scored = asyncio.run(judge_all(rows, variant, args.model))

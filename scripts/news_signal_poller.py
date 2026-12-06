@@ -239,7 +239,8 @@ def _pin_for_tick_collection(code: str, *, held: bool = False) -> None:
             TICK_PIN_PATH.write_text(
                 f"# daytrade-it {now.date().isoformat()} 매수 판정 종목 "
                 f"(TTL {int(TICK_PIN_TTL.total_seconds() // 60)}분, 보유분은 종가까지)\n"
-                + "".join(f"{c}\n" for c in _pinned_codes)
+                + "".join(f"{c}\n" for c in _pinned_codes),
+                encoding="utf-8",
             )
     except Exception:  # noqa: BLE001 -- 수집 실패가 매매를 멈춰서는 안 된다
         logger.warning("news_signal_poller: tick pin write failed", code=code)
@@ -263,7 +264,8 @@ def _sweep_tick_pins() -> None:
             TICK_PIN_PATH.write_text(
                 f"# daytrade-it {now.date().isoformat()} 매수 판정 종목 "
                 f"(TTL {int(TICK_PIN_TTL.total_seconds() // 60)}분, 보유분은 종가까지)\n"
-                + "".join(f"{c}\n" for c in _pinned_codes)
+                + "".join(f"{c}\n" for c in _pinned_codes),
+                encoding="utf-8",
             )
     except Exception:  # noqa: BLE001
         logger.warning("news_signal_poller: tick pin sweep failed")
@@ -477,7 +479,8 @@ async def process_pair(
                 f"{dt.datetime.now(KST).isoformat()} 판정 연속 실패 "
                 f"{SCORING_FAILURE_LIMIT} 회로 신규 진입을 자동 중단한다.\n"
                 f"마지막 오류: {type(exc).__name__}: {exc}\n"
-                "원인을 고친 뒤 이 파일을 지우면 재개된다.\n"
+                "원인을 고친 뒤 이 파일을 지우면 재개된다.\n",
+                encoding="utf-8",
             )
             logger.critical(
                 "news_signal_poller: 판정 연속 실패 -- 신규 진입 중단",
@@ -658,7 +661,9 @@ async def process_article(
     if detail is not None:
         day_dir = DETAIL_ARCHIVE_DIR / dt.datetime.now(KST).date().isoformat()
         day_dir.mkdir(parents=True, exist_ok=True)
-        (day_dir / f"{article.id}.json").write_text(json.dumps(detail, ensure_ascii=False))
+        (day_dir / f"{article.id}.json").write_text(
+            json.dumps(detail, ensure_ascii=False), encoding="utf-8"
+        )
         full_body_text = extract_full_body(detail) or None
 
     for ticker, stock in known:
@@ -700,7 +705,7 @@ async def run(
         lock.acquire()
     except AlreadyRunning:
         try:
-            holder_pid = lock_path.read_text().strip() or "unknown"
+            holder_pid = lock_path.read_text(encoding="utf-8").strip() or "unknown"
         except OSError:
             holder_pid = "unknown"
         # ERROR, not WARNING: if the holder is a hand-started poller, the cron

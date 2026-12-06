@@ -17,14 +17,14 @@ from daytrade_it.shared.killswitch import stop_file_active
 def test_present_is_active_absent_is_not(tmp_path: Path) -> None:
     stop = tmp_path / "live_STOP"
     assert not stop_file_active(stop)
-    stop.write_text("stop")
+    stop.write_text("stop", encoding="utf-8")
     assert stop_file_active(stop)
 
 
 def test_not_sticky_removing_the_file_resumes(tmp_path: Path) -> None:
     """daytrade-it 규약: 파일이 있는 동안만 막고, 지우면 즉시 재개한다."""
     stop = tmp_path / "live_STOP"
-    stop.write_text("stop")
+    stop.write_text("stop", encoding="utf-8")
     assert stop_file_active(stop)
     stop.unlink()
     assert not stop_file_active(stop)
@@ -56,14 +56,14 @@ def test_call_sites_read_their_module_global_at_call_time(
     second = tmp_path / "b_STOP"
     monkeypatch.setattr(module, attr, first)
     assert not check()
-    first.write_text("stop")
+    first.write_text("stop", encoding="utf-8")
     assert check()
     first.unlink()
     assert not check()
     # 전역을 바꿔 끼우면(종이매매 폴러·테스트) 새 경로를 본다.
     monkeypatch.setattr(module, attr, second)
     assert not check()
-    second.write_text("stop")
+    second.write_text("stop", encoding="utf-8")
     assert check()
 
 
@@ -78,11 +78,11 @@ def test_paper_swap_moves_order_path_to_paper_stop(
     monkeypatch.setattr(poller, "PAPER_KILL_SWITCH_PATH", paper)
     monkeypatch.setattr(tools, "_KILL_SWITCH_PATH", poller.PAPER_KILL_SWITCH_PATH)
 
-    live.write_text("stop")
+    live.write_text("stop", encoding="utf-8")
     assert poller.kill_switch_active()  # 실매매 판정은 여전히 live_STOP
     assert not tools._kill_switch_active()
     assert not auto_trader._kill_switch_on()
 
-    paper.write_text("stop")
+    paper.write_text("stop", encoding="utf-8")
     assert tools._kill_switch_active()
     assert auto_trader._kill_switch_on()

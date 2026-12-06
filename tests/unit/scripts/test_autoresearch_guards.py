@@ -270,7 +270,7 @@ def test_lockbox_markets_frozen_at_build():
 
 def test_stray_ignored_pyc_only_when_source_exists(tmp_path):
     (tmp_path / "scripts/eval").mkdir(parents=True)
-    (tmp_path / "scripts/eval/costs.py").write_text("")
+    (tmp_path / "scripts/eval/costs.py").write_text("", encoding="utf-8")
     out = (
         "!! scripts/eval/__pycache__/costs.cpython-313.pyc\n"
         "!! scripts/eval/__pycache__/numpy.cpython-313.pyc\n"
@@ -312,7 +312,8 @@ def _write(tmp_path, body: str) -> Path:
     p.write_text(
         "import numpy as np\nimport pandas as pd\n"
         + body
-        + "def get_strategy():\n    return {'params': {}, 'signals': signals, 'cfg': lambda x: {}}\n"
+        + "def get_strategy():\n    return {'params': {}, 'signals': signals, 'cfg': lambda x: {}}\n",
+        encoding="utf-8",
     )
     return p
 
@@ -428,7 +429,8 @@ def test_beats_requires_paired_bootstrap_not_noise(tmp_path, monkeypatch):
     rng = np.random.default_rng(1)
     base = {i: float(v) for i, v in enumerate(rng.normal(-40, 60, 200))}
     (tmp_path / "BEST.json").write_text(
-        json.dumps({"score": -50.0, "top1": -55.0, "daily_alpha": base})
+        json.dumps({"score": -50.0, "top1": -55.0, "daily_alpha": base}),
+        encoding="utf-8",
     )
     noise = {k: v + float(rng.normal(0, 60)) for k, v in base.items()}  # 잡음만 바뀐 변형
     noise_mean = np.mean([noise[k] - base[k] for k in base])

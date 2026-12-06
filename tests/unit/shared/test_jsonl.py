@@ -26,7 +26,7 @@ def test_read_skips_bad_lines_and_keeps_rows_before_and_after(tmp_path: Path) ->
 
 def test_read_counts_rows_missing_a_required_key(tmp_path: Path) -> None:
     path = tmp_path / "day.jsonl"
-    path.write_text('{"key": "x"}\n{"other": 1}\n{"key": "y"}\n')
+    path.write_text('{"key": "x"}\n{"other": 1}\n{"key": "y"}\n', encoding="utf-8")
     read = read_jsonl(path, required_keys=("key",))
     assert [r["key"] for r in read.rows] == ["x", "y"]
     assert read.bad_lines == [2]
@@ -34,7 +34,7 @@ def test_read_counts_rows_missing_a_required_key(tmp_path: Path) -> None:
 
 def test_read_clean_file_has_no_bad_lines(tmp_path: Path) -> None:
     path = tmp_path / "day.jsonl"
-    path.write_text('{"event": "a"}\n{"event": "b"}\n')
+    path.write_text('{"event": "a"}\n{"event": "b"}\n', encoding="utf-8")
     read = read_jsonl(path)
     assert read.bad_lines == []
     assert read.rows == [{"event": "a"}, {"event": "b"}]
@@ -50,9 +50,12 @@ def test_append_creates_the_file_and_adds_one_line_per_row(tmp_path: Path) -> No
 
 def test_append_after_truncated_last_line_starts_a_new_line(tmp_path: Path) -> None:
     path = tmp_path / "day.jsonl"
-    path.write_text('{"event": "a"}\n{"event": "b", "ti')  # crash cut the last row
+    # crash cut the last row
+    path.write_text('{"event": "a"}\n{"event": "b", "ti', encoding="utf-8")
     append_jsonl_line(path, '{"event": "c"}')
-    assert path.read_text() == '{"event": "a"}\n{"event": "b", "ti\n{"event": "c"}\n'
+    assert (
+        path.read_text(encoding="utf-8") == '{"event": "a"}\n{"event": "b", "ti\n{"event": "c"}\n'
+    )
     read = read_jsonl(path)
     assert [r["event"] for r in read.rows] == ["a", "c"]
     assert read.bad_lines == [2]
@@ -60,7 +63,7 @@ def test_append_after_truncated_last_line_starts_a_new_line(tmp_path: Path) -> N
 
 def test_append_after_complete_row_without_newline_keeps_both_rows(tmp_path: Path) -> None:
     path = tmp_path / "day.jsonl"
-    path.write_text('{"event": "a"}')  # the row made it, its newline did not
+    path.write_text('{"event": "a"}', encoding="utf-8")  # the row made it, its newline did not
     append_jsonl_line(path, '{"event": "b"}')
     read = read_jsonl(path)
     assert [r["event"] for r in read.rows] == ["a", "b"]

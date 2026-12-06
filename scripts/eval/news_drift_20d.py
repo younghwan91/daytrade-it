@@ -118,7 +118,7 @@ def warn_aftermarket_closes(px: pd.DataFrame, g, first: dt.date, last: dt.date) 
 def load_articles() -> pd.DataFrame:
     rows = []
     for f in sorted(glob.glob(str(ARCHIVE / "*.jsonl"))):
-        with open(f) as fh:
+        with open(f, encoding="utf-8") as fh:
             for line in fh:
                 d = json.loads(line)
                 rows.append(
@@ -323,7 +323,8 @@ def run(args) -> dict:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / f"result_{args.period}.json").write_text(
-        json.dumps(res, ensure_ascii=False, indent=1, default=str)
+        json.dumps(res, ensure_ascii=False, indent=1, default=str),
+        encoding="utf-8",
     )
     ev.to_parquet(out / f"events_{args.period}.parquet") if args.save_events else None
     return res

@@ -346,7 +346,7 @@ def replay_day(
     finally:
         entry_filter.MAX_PRE_ENTRY_MOVE, tools._DART_DB_PATH, tools._KILL_SWITCH_PATH = saved
     ledger = (
-        [json.loads(line) for line in path.read_text().splitlines() if line]
+        [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
         if path.exists()
         else []
     )
