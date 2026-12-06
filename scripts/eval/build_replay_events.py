@@ -93,7 +93,7 @@ def parse_poll_line(line: str) -> dt.datetime | None:
 
 def poll_times(day: dt.date, log_path: Path = DAEMON_LOG) -> list[dt.datetime]:
     out = []
-    for line in log_path.open():
+    for line in log_path.open(encoding="utf-8"):
         ts = parse_poll_line(line)
         if ts is not None and ts.date() == day:
             out.append(ts)
@@ -138,7 +138,7 @@ def prior_close_day(db: QuantAirflowDBClient, day: dt.date) -> dt.date:
 async def judge(pairs: list[dict], stocks: dict) -> dict[str, dict]:
     cache: dict[str, dict] = {}
     if CACHE.exists():
-        cache = {json.loads(line)["key"]: json.loads(line)["v2"] for line in CACHE.open()}
+        cache = {json.loads(line)["key"]: json.loads(line)["v2"] for line in CACHE.open(encoding="utf-8")}
     CACHE.parent.mkdir(parents=True, exist_ok=True)
     async with AnthropicClient() as claude:
         for p in pairs:
@@ -164,7 +164,7 @@ async def judge(pairs: list[dict], stocks: dict) -> dict[str, dict]:
                 print(f"WARNING: score_article failed for {key}: {exc} -- skipping this pair")
                 continue
             cache[key] = {**asdict(f), "score": f.score()}
-            with CACHE.open("a") as out:
+            with CACHE.open("a", encoding="utf-8") as out:
                 out.write(json.dumps({"key": key, "v2": cache[key]}, ensure_ascii=False) + "\n")
     return cache
 
@@ -249,7 +249,7 @@ def main() -> None:
     archive_days = sorted(dt.date.fromisoformat(p.stem) for p in ARCHIVE.glob("*.jsonl"))
     all_rows: list[dict] = []
     for day in archive_days:
-        rows = [json.loads(line) for line in (ARCHIVE / f"{day}.jsonl").open()]
+        rows = [json.loads(line) for line in (ARCHIVE / f"{day}.jsonl").open(encoding="utf-8")]
         all_rows += rows
         day_rows = rows
         if args.features == "v4":
@@ -308,7 +308,8 @@ def main() -> None:
                 "kr_quant_days": [str(d) for d in existing_kq_days],
             },
             indent=1,
-        )
+        ),
+        encoding="utf-8",
     )
 
 

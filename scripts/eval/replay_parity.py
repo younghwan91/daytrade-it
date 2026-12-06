@@ -1143,7 +1143,7 @@ def prepare_day(
 
 def load_live_ledger(day: dt.date, ledger_dir: Path = LIVE_LEDGER) -> list[dict]:
     path = ledger_dir / f"{day}.jsonl"
-    return [json.loads(line) for line in path.open() if line.strip()]
+    return [json.loads(line) for line in path.open(encoding="utf-8") if line.strip()]
 
 
 def main() -> None:
@@ -1159,7 +1159,7 @@ def main() -> None:
     stocks = db.get_stock_master()
     ok_all = True
     log_rows = []
-    for line in args.live_log.open():
+    for line in args.live_log.open(encoding="utf-8"):
         try:
             log_rows.append(json.loads(line))
         except json.JSONDecodeError:
@@ -1292,7 +1292,8 @@ def main() -> None:
                 default=str,
                 ensure_ascii=False,
                 indent=1,
-            )
+            ),
+            encoding="utf-8",
         )
     raise SystemExit(0 if ok_all else 1)
 

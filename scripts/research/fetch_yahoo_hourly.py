@@ -226,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
 
     done: set[str] = set()
     if os.path.exists(done_path):
-        with open(done_path) as fh:
+        with open(done_path, encoding="utf-8") as fh:
             for line in fh:
                 # 중단된 줄은 버린다
                 with contextlib.suppress(Exception):
@@ -250,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
     c: dict[str, int] = defaultdict(int)
     started = time.time()
 
-    with open(bars_path, "a") as bars_fh, open(done_path, "a") as done_fh:
+    with open(bars_path, "a", encoding="utf-8") as bars_fh, open(done_path, "a", encoding="utf-8") as done_fh:
 
         def work(item: tuple[str, str]) -> None:
             code, market = item

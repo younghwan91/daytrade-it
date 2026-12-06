@@ -455,7 +455,7 @@ def classify_suspects(suspects: list, bars: pd.DataFrame, daily_close: pd.DataFr
 
 def collect_fetch_log(raw_dir: str) -> tuple[list, list, list]:
     fallbacks, failures, suspects = [], [], []
-    with open(os.path.join(raw_dir, "done.jsonl")) as fh:
+    with open(os.path.join(raw_dir, "done.jsonl"), encoding="utf-8") as fh:
         for line in fh:
             r = json.loads(line)
             if r.get("suffix_fallback"):
@@ -618,7 +618,7 @@ def main(argv: list[str] | None = None) -> int:
         table, root_path=bars_dir, partition_cols=["year"], existing_data_behavior="delete_matching"
     )
 
-    with open(os.path.join(args.out, "_MANIFEST.json"), "w") as fh:
+    with open(os.path.join(args.out, "_MANIFEST.json"), "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, ensure_ascii=False, indent=2)
     write_readme(args.out, manifest)
     print(f"완료 · {len(full):,}행 → {bars_dir}", file=sys.stderr)
@@ -762,7 +762,7 @@ def write_readme(out: str, m: dict) -> None:
             "```",
             "",
         ]
-    with open(os.path.join(out, "README.md"), "w") as fh:
+    with open(os.path.join(out, "README.md"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines))
 
 

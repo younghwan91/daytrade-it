@@ -682,7 +682,7 @@ class AutoTrader:
         """
         self._ledger_dir.mkdir(parents=True, exist_ok=True)
         row = {"ts": self._clock().isoformat(), "event": event, "live": self._live, **payload}
-        with self._ledger_path(self._today()).open("a") as f:
+        with self._ledger_path(self._today()).open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
         self._apply(row)
 
@@ -739,7 +739,7 @@ class AutoTrader:
         self._day, self._state = today, _DayState()
         path = self._ledger_path(today)
         if path.exists():
-            for line in path.open():
+            for line in path.open(encoding="utf-8"):
                 self._apply(json.loads(line))
 
     def _ensure_baseline(self) -> bool:

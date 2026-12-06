@@ -177,7 +177,7 @@ def _trader(
 
 def _rows(tmp_path: Path) -> list[dict]:
     path = tmp_path / "ledger" / "2026-09-14.jsonl"
-    return [json.loads(line) for line in path.open()] if path.exists() else []
+    return [json.loads(line) for line in path.open(encoding="utf-8")] if path.exists() else []
 
 
 def _events(tmp_path: Path) -> list[str]:
@@ -346,7 +346,7 @@ async def test_exit_is_not_blocked_by_kill_switch(
     broker.fill("0000001", "005930")
 
     kill = tmp_path / "live_STOP"
-    kill.write_text("stop")
+    kill.write_text("stop", encoding="utf-8")
     monkeypatch.setattr(tools, "_KILL_SWITCH_PATH", kill)
     clock.now = clock.now.replace(hour=15, minute=10)
     trader.manage()
@@ -729,7 +729,7 @@ async def test_cancel_raising_sends_no_second_sell(tmp_path: Path) -> None:
 def _write_ledger(tmp_path: Path, rows: list[dict]) -> None:
     path = tmp_path / "ledger" / "2026-09-14.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps({"live": True, **r}) + "\n" for r in rows))
+    path.write_text("".join(json.dumps({"live": True, **r}) + "\n" for r in rows), encoding="utf-8")
 
 
 def _ledger_ts(hhmm: str) -> str:

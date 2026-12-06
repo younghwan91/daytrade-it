@@ -203,7 +203,7 @@ def dump_prev_closes(path: Path, frozen: FrozenPrevCloses) -> None:
         row["daily"] = {
             c: {"close": str(p), "date": d.isoformat()} for c, (p, d) in frozen.daily.items()
         }
-    path.write_text(json.dumps(row, ensure_ascii=False, indent=1, sort_keys=True))
+    path.write_text(json.dumps(row, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
 
 
 def load_prev_closes(path: Path) -> FrozenPrevCloses:
@@ -215,7 +215,7 @@ def load_prev_closes(path: Path) -> FrozenPrevCloses:
     Returns:
         The frozen closes; ``daily`` is None for files frozen before that field existed.
     """
-    row = json.loads(path.read_text())
+    row = json.loads(path.read_text(encoding="utf-8"))
     return FrozenPrevCloses(
         day=dt.date.fromisoformat(row["day"]),
         closes={

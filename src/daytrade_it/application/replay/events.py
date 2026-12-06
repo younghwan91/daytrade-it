@@ -105,7 +105,7 @@ def dump_events(path: Path, events: list[ReplayEvent]) -> None:
         events: Events to write.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w") as f:
+    with path.open("w", encoding="utf-8") as f:
         for e in events:
             row = asdict(e)
             for k in ("published_at", "decide_at", "batch_at"):
@@ -123,7 +123,7 @@ def load_events(path: Path) -> list[ReplayEvent]:
         The events in file order.
     """
     out = []
-    for line in path.open():
+    for line in path.open(encoding="utf-8"):
         row = json.loads(line)
         for k in ("published_at", "decide_at", "batch_at"):
             row[k] = dt.datetime.fromisoformat(row[k])

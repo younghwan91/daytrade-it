@@ -64,7 +64,7 @@ def db_url(env_path: Path) -> str:
     url = os.environ.get("KR_QUANT_DB")
     if url:
         return url
-    for line in env_path.read_text().splitlines():
+    for line in env_path.read_text(encoding="utf-8").splitlines():
         if line.startswith("KR_QUANT_DB="):
             return line.split("=", 1)[1].strip().strip('"')
     raise SystemExit("KR_QUANT_DB 가 없다 (환경 또는 --db-env)")
@@ -82,7 +82,7 @@ def _start_minute(decide_at: pd.Timestamp) -> int:
 
 def load_stage1(path: Path) -> pd.DataFrame:
     rows = []
-    with path.open() as f:
+    with path.open(encoding="utf-8") as f:
         for line in f:
             d = json.loads(line)
             v2 = d.get("v2") or {}
@@ -109,7 +109,7 @@ def load_stage2(dirs: list[Path]) -> pd.DataFrame:
     best: dict[str, dict] = {}
     for d in dirs:
         for fn in sorted(d.glob("*.jsonl")):
-            for line in fn.open():
+            for line in fn.open(encoding="utf-8"):
                 try:
                     r = json.loads(line)
                 except json.JSONDecodeError:
@@ -505,7 +505,8 @@ def run(args) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     tr.to_csv(out / f"trades_stage{args.stage}.csv", index=False)
     (out / f"result_stage{args.stage}.json").write_text(
-        json.dumps(res, ensure_ascii=False, indent=1, default=str)
+        json.dumps(res, ensure_ascii=False, indent=1, default=str),
+        encoding="utf-8",
     )
     return res
 

@@ -21,7 +21,7 @@ def test_judgment_log_appends_and_dedups_across_restart(tmp_path: Path) -> None:
     restarted = JudgmentLog(tmp_path, day)
     assert restarted.seen("a|005930")
     assert not restarted.seen("a|000660")
-    assert len((tmp_path / "2026-09-14.jsonl").read_text().splitlines()) == 1
+    assert len((tmp_path / "2026-09-14.jsonl").read_text(encoding="utf-8").splitlines()) == 1
 
 
 async def test_enter_batch_enters_by_surprise_and_survives_a_failure() -> None:

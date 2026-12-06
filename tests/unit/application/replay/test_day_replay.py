@@ -318,7 +318,12 @@ def test_two_configs_into_one_work_root_keep_independent_ledgers(tmp_path: Path)
     two = _replay(tmp_path, *_fresh_broker(), _cfg(max_open_positions=2), work=root)
     assert one.run_dir != two.run_dir
     on_disk = [
-        [json.loads(x) for x in (r.run_dir / "ledger" / f"{DAY}.jsonl").read_text().splitlines()]
+        [
+            json.loads(x)
+            for x in (r.run_dir / "ledger" / f"{DAY}.jsonl").read_text(
+                encoding="utf-8"
+            ).splitlines()
+        ]
         for r in (one, two)
     ]
     assert on_disk == [one.ledger, two.ledger]

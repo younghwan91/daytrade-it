@@ -51,7 +51,7 @@ def _dsn() -> str:
     dsn = os.environ.get("KR_QUANT_DB")
     if not dsn:
         env = ROOT.parent / "quant-airflow" / ".env"
-        for line in env.read_text().splitlines():
+        for line in env.read_text(encoding="utf-8").splitlines():
             if line.startswith("KR_QUANT_DB="):
                 dsn = line.split("=", 1)[1].strip().strip("\"'")
     if not dsn:
@@ -104,7 +104,7 @@ def random_control(bars: Bars, days: set[dt.date], rng: random.Random, draws: in
         day = dt.date.fromisoformat(Path(f).stem)
         if day not in days:
             continue
-        with open(f) as fh:
+        with open(f, encoding="utf-8") as fh:
             rows = [json.loads(line) for line in fh]
         for j in rows:
             v = j.get("v2") or {}
@@ -130,7 +130,7 @@ def gate_since(bars: Bars, since: dt.date, *, n_trials: int, seed: int) -> dict:
     # 종이 장부의 주문번호(P000001...)는 날마다 다시 시작하므로 장부 파일(=하루)별로 짝을 맞춘다.
     for f in sorted(glob.glob(str(ROOT / "data" / "auto_trader*" / "*.jsonl"))):
         if dt.date.fromisoformat(Path(f).stem) >= since:
-            with open(f) as fh:
+            with open(f, encoding="utf-8") as fh:
                 events = [json.loads(line) for line in fh]
             trades += ledger_trades(
                 events, exit_price=bars.close_at_or_after, toll_bp=ROUND_TRIP_TOLL_BP
@@ -169,9 +169,9 @@ def write_report(rep: dict, out: Path, label: str = "") -> str:
     ]
     md = "\n".join(lines)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "latest.json").write_text(json.dumps(rep, indent=1, ensure_ascii=False, default=str))
-    (out / "latest.md").write_text(md + "\n")
-    (out / f"{dt.date.today().isoformat()}.md").write_text(md + "\n")
+    (out / "latest.json").write_text(json.dumps(rep, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
+    (out / "latest.md").write_text(md + "\n", encoding="utf-8")
+    (out / f"{dt.date.today().isoformat()}.md").write_text(md + "\n", encoding="utf-8")
     return md
 
 

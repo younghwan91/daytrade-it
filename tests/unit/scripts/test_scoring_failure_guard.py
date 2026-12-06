@@ -75,10 +75,11 @@ class TestScoringFailureGuard:
         isolated_switch.write_text(
             f"{dt.datetime.now(poller.KST).isoformat()} 판정 연속 실패 "
             f"{poller.SCORING_FAILURE_LIMIT} 회로 신규 진입을 자동 중단한다.\n"
-            "마지막 오류: RuntimeError: credit balance is too low\n"
+            "마지막 오류: RuntimeError: credit balance is too low\n",
+            encoding="utf-8",
         )
         assert poller.kill_switch_active()
-        body = isolated_switch.read_text()
+        body = isolated_switch.read_text(encoding="utf-8")
         assert "판정 연속 실패" in body
         assert "credit balance" in body
 
@@ -88,7 +89,7 @@ class TestScoringFailureGuard:
         폴러의 루프에서 `trader.manage()` 가 스위치 검사보다 **앞에** 있다.
         순서가 뒤집히면 보유 종목이 하루를 넘긴다.
         """
-        src = Path(poller.__file__).read_text()
+        src = Path(poller.__file__).read_text(encoding="utf-8")
         manage = src.index("trader.manage()")
         check = src.index("if stop_now:")
         assert manage < check
@@ -99,7 +100,7 @@ class TestScoringFailureGuard:
         신뢰할 수 있는 아카이브 날짜가 이틀뿐이라 모든 판단이 거기서 막힌다.
         멈춘 날을 데이터 없는 날로 버리지 않기 위한 구분.
         """
-        src = Path(poller.__file__).read_text()
+        src = Path(poller.__file__).read_text(encoding="utf-8")
         gate = src[src.index("stop_now = (") : src.index("if stop_now:")]
         assert "kill_switch_active()" in gate
         assert "PAPER_KILL_SWITCH_PATH.exists()" in gate
@@ -109,7 +110,7 @@ class TestScoringFailureGuard:
         """연속 실패만 센다 -- 한 건 성공하면 0 으로 돌아간다."""
         poller._scoring_failures = 5
         globals_reset = 'globals()["_scoring_failures"] = 0'
-        assert globals_reset in Path(poller.__file__).read_text()
+        assert globals_reset in Path(poller.__file__).read_text(encoding="utf-8")
 
 
 class TestTickPinRotation:
@@ -140,7 +141,7 @@ class TestTickPinRotation:
     def _kept() -> list[str]:
         return [
             line
-            for line in poller.TICK_PIN_PATH.read_text().splitlines()
+            for line in poller.TICK_PIN_PATH.read_text(encoding="utf-8").splitlines()
             if not line.startswith("#")
         ]
 
@@ -187,7 +188,7 @@ class TestPreMarketPinCohort:
 
     def test_pin_happens_before_the_buy_only_return(self) -> None:
         """핀 호출이 `if not sentiment.is_bullish: return` 보다 앞에 있어야 비매수 판정도 핀된다."""
-        src = Path(poller.__file__).read_text()
+        src = Path(poller.__file__).read_text(encoding="utf-8")
         pin = src.index("PRE_MARKET_PIN_UNTIL:\n        _pin_for_tick_collection(ticker.value)")
         bullish_return = src.index("if not sentiment.is_bullish:\n        return")
         assert pin < bullish_return
