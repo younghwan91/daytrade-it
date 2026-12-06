@@ -1,4 +1,4 @@
-"""Application Handlers - Command and Query execution"""
+"""Application handlers: the backtest handler and its command/result types."""
 
 from daytrade_it.application.handlers.backtest import (
     BacktestCommand,

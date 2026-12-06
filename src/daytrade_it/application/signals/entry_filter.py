@@ -80,6 +80,14 @@ DAILY_FALLBACK = "daily_fallback"
 
 @dataclass(frozen=True)
 class PrevClose:
+    """The prior close the no-chase move is measured against.
+
+    Attributes:
+        price: Prior close in KRW.
+        date: Session date of that close.
+        source: ``KRX_REGULAR`` or ``DAILY_FALLBACK``.
+    """
+
     price: Decimal
     date: dt.date
     source: str
@@ -92,6 +100,13 @@ def choose_prev_close(
 
     An older regular bar means the prior session's minute bars are missing; its close
     would be a stale session's, so the daily close is used instead.
+
+    Args:
+        daily: Latest daily bar before today (after-market included from 2026-09-14).
+        regular: Latest regular-session close before today.
+
+    Returns:
+        The chosen prior close, or None when neither has a non-zero close.
     """
     daily = daily if daily is not None and daily.close else None
     if regular is not None and regular.close and (daily is None or regular.date >= daily.date):
@@ -107,7 +122,25 @@ def generate_no_chase_confirmation(
     db_client: QuantAirflowDBClient,
     expires_at: dt.datetime,
 ) -> TradingSignal | None:
-    """TECHNICAL BUY if the price is not already up > MAX_PRE_ENTRY_MOVE, else None."""
+    """TECHNICAL BUY if the price is not already up > MAX_PRE_ENTRY_MOVE, else None.
+
+    A ``DatabaseError`` from the regular-session close lookup is caught and the daily close
+    is used instead.
+
+    Args:
+        ticker: Ticker to check.
+        broker: Broker whose quote gives the current price (last, else mid).
+        db_client: Market-data client for the prior daily bar and regular-session close.
+        expires_at: Expiry stamped on the signal.
+
+    Returns:
+        A TECHNICAL BUY signal whose metadata records the prior close, its date and source and
+        the pre-entry move, or None when there is no usable current price or prior close, or
+        the move exceeds ``MAX_PRE_ENTRY_MOVE``.
+
+    Raises:
+        Exception: Errors from ``broker.get_quote`` and ``get_adjusted_daily_bars`` propagate.
+    """
     quote = broker.get_quote(ticker.value)
     current_price = quote.last_price or quote.mid_price
     if not current_price or current_price <= 0:

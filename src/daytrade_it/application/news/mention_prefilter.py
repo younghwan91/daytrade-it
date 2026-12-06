@@ -134,6 +134,12 @@ def index_fanout_min(override: int | None = None) -> int:
     Same contract as :func:`fanout_max`: `override`, then
     `DAYTRADE_NEWS_PREFILTER_INDEX_MIN_CODES`, then :data:`INDEX_FANOUT_MIN`.
     A non-integer env value is ignored rather than raising.
+
+    Args:
+        override: Explicit floor; wins over the environment when not None.
+
+    Returns:
+        The minimum related-code count for the index rule (0 disables it).
     """
     if override is not None:
         return int(override)
@@ -147,7 +153,16 @@ def index_fanout_min(override: int | None = None) -> int:
 
 
 def index_token(title: str | None, related_count: int | None, floor: int) -> str | None:
-    """The index name that makes this a market-commentary mention, or None."""
+    """The index name that makes this a market-commentary mention, or None.
+
+    Args:
+        title: Article title (None treated as empty).
+        related_count: Number of companies the article is tagged with, None if unknown.
+        floor: Minimum related-code count for the rule; 0 or less disables it.
+
+    Returns:
+        The first index token (in sorted order) found in the title, or None.
+    """
     if floor <= 0 or related_count is None or related_count < floor:
         return None
     text = title or ""
@@ -163,6 +178,12 @@ def fanout_max(override: int | None = None) -> int:
     `override` wins; otherwise `DAYTRADE_NEWS_PREFILTER_MAX_CODES`; otherwise
     `FANOUT_MAX`. A non-integer env value is ignored rather than raising, so a
     typo cannot take the live daemon down.
+
+    Args:
+        override: Explicit ceiling; wins over the environment when not None.
+
+    Returns:
+        The maximum related-code count before an article is skipped (0 disables the rule).
     """
     if override is not None:
         return int(override)
@@ -180,6 +201,12 @@ def prefilter_enabled(override: bool | None = None) -> bool:
 
     `override` (a CLI flag or a policy field) wins; otherwise the
     `DAYTRADE_NEWS_PREFILTER` env var; otherwise `PREFILTER_ENABLED` (False).
+
+    Args:
+        override: Explicit switch; wins over the environment when not None.
+
+    Returns:
+        Whether the prefilter is on.
     """
     if override is not None:
         return bool(override)
@@ -194,6 +221,12 @@ def roundup_tag(title: str | None) -> str | None:
 
     Returned rather than a bare bool so callers can log *which* column was
     skipped and notice when a publisher renames one.
+
+    Args:
+        title: Article title (None treated as empty).
+
+    Returns:
+        The leading bracketed tag when it is a roundup column, else None.
     """
     match = BRACKET_RE.match(title or "")
     if match is None:
@@ -219,6 +252,16 @@ def skip_reason(
     publisher tag or an unexpected fan-out distribution shows up in the
     counters. The rules are checked most-specific first (roundup, then fan-out,
     then index), so a pair that trips several reports the narrowest one.
+
+    Args:
+        title: Article title.
+        related_count: Number of companies the article is tagged with, None if unknown.
+        enabled: Prefilter switch override (see ``prefilter_enabled``).
+        max_codes: Fan-out ceiling override (see ``fanout_max``).
+        index_min_codes: Index-rule floor override (see ``index_fanout_min``).
+
+    Returns:
+        The skip reason, or None when the pair should be judged (always None when off).
     """
     if not prefilter_enabled(enabled):
         return None
@@ -254,6 +297,19 @@ def should_judge(
     Pure: no I/O, no clock, no model call. When the filter is off (the default)
     this is unconditionally True, so behaviour is byte-identical to not having
     the filter at all.
+
+    Args:
+        name: Company name (unused; kept for a shared call shape).
+        code: Six-digit KRX code (unused; kept for a shared call shape).
+        title: Article title.
+        body: Article body (unused; see the module docstring).
+        related_count: Number of companies the article is tagged with, None if unknown.
+        enabled: Prefilter switch override (see ``prefilter_enabled``).
+        max_codes: Fan-out ceiling override (see ``fanout_max``).
+        index_min_codes: Index-rule floor override (see ``index_fanout_min``).
+
+    Returns:
+        True when ``skip_reason`` gives no reason to skip.
     """
     del name, code, body  # title + fan-out only by design; see the module docstring
     return (

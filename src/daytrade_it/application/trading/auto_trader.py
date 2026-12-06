@@ -103,6 +103,25 @@ logger = get_logger(__name__)
 
 @dataclass(frozen=True)
 class TradingLimits:
+    """Entry, exit and exposure limits of the auto trader (rationale in the field comments).
+
+    Attributes:
+        max_order_notional: Maximum KRW value of one entry order.
+        max_open_positions: Maximum concurrent positions held by the trader.
+        max_entries_per_day: Maximum entries per trading day.
+        entry_start: Earliest entry time (KST).
+        entry_end: Latest entry time (KST).
+        entry_order_ttl: How long an unfilled entry order may rest before it is cancelled.
+        flatten_at: Time (KST) from which every position is sold.
+        exit_retry_after: Wait before a stale exit order is cancelled and re-priced.
+        exit_discount_step: Extra discount below the bid per exit retry (fraction).
+        exit_discount_cap: Maximum exit discount below the bid (fraction).
+        exit_check_every: Interval between minute-bar checks per held ticker.
+        stall_exit_minutes: Minutes without a new high before the stall exit fires.
+        add_on_price_band: Maximum add-on price distance from the last close (fraction).
+        max_trader_exposure: Cap in KRW on the limit value the trader holds.
+    """
+
     max_order_notional: Decimal = Decimal("400000")
     #: 5 from 2026-09-15 (user directive): on 09-14 a cap of 2 filled at
     #: 09:00 and skipped ~25 later signals, so the forward sample was 2 trades.
@@ -173,6 +192,12 @@ def limits_to_strings(limits: TradingLimits) -> dict[str, str]:
 
     Decimal -> its str, dt.time -> isoformat, dt.timedelta -> total seconds,
     int -> str, None -> "None". `limits_from_strings` inverts it exactly.
+
+    Args:
+        limits: The limits to encode.
+
+    Returns:
+        Field name -> encoded string.
     """
     out: dict[str, str] = {}
     for f in dataclasses.fields(limits):
@@ -189,6 +214,20 @@ def limits_to_strings(limits: TradingLimits) -> dict[str, str]:
 
 
 def _decode_limit(tp: Any, raw: str, name: str) -> Any:
+    """Decode one ``limits_to_strings`` value back to its field type.
+
+    Args:
+        tp: The field's resolved type hint (``X`` or ``X | None``).
+        raw: Encoded value.
+        name: Field name, for error messages.
+
+    Returns:
+        The decoded value (Decimal, timedelta, time, int or None).
+
+    Raises:
+        ValueError: If ``raw`` is "None" for a non-optional field, the field type is
+            unsupported, or ``raw`` does not parse as that type.
+    """
     if raw == _NONE:
         if type(None) in typing.get_args(tp):
             return None
@@ -211,6 +250,15 @@ def limits_from_strings(raw: Mapping[str, str]) -> TradingLimits:
 
     Keys the current dataclass does not know are ignored (a ledger written by
     a newer checkout), missing keys take today's defaults.
+
+    Args:
+        raw: Field name -> encoded string, as written by ``limits_to_strings``.
+
+    Returns:
+        The decoded limits.
+
+    Raises:
+        ValueError: If a known field's value cannot be decoded.
     """
     hints = typing.get_type_hints(TradingLimits)
     known = {f.name for f in dataclasses.fields(TradingLimits)}
@@ -218,7 +266,11 @@ def limits_from_strings(raw: Mapping[str, str]) -> TradingLimits:
 
 
 def _git_sha() -> str | None:
-    """`git rev-parse HEAD` of this checkout, or None (no git, detached copy, timeout)."""
+    """`git rev-parse HEAD` of this checkout, or None (no git, detached copy, timeout).
+
+    Returns:
+        The commit sha, or None.
+    """
     try:
         proc = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -236,6 +288,18 @@ def _git_sha() -> str | None:
 
 @dataclass
 class _DayState:
+    """In-memory state of one trading day, rebuilt from the ledger on restart.
+
+    Attributes:
+        baseline: Holdings snapshot (ticker -> shares) taken before the first order.
+        entries: Entry rows by ticker.
+        open_entry_orders: Entry orders still resting, by ticker.
+        exits: Latest exit order row by ticker.
+        exit_attempts: Exit orders sent per ticker.
+        add_ons: Add-on (pyramid) rows by ticker.
+        open_add_on_orders: Add-on orders still polled for a fill, by ticker.
+    """
+
     baseline: dict[str, int] | None = None
     entries: dict[str, dict[str, Any]] = field(default_factory=dict)
     open_entry_orders: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -260,6 +324,12 @@ def rank_batch(items: list[tuple[TradingSignal, int, float]]) -> list[TradingSig
 
     At the open one poll yields more BUYs than there are slots; ranking by
     surprise beat random picks out-of-fold (+1.92 vs +1.37%p per trade).
+
+    Args:
+        items: ``(signal, surprise, news score)`` triples.
+
+    Returns:
+        The signals in entry order (stable for ties).
     """
     return [s for s, _, _ in sorted(items, key=lambda x: (-x[1], -x[2]))]
 
@@ -267,7 +337,19 @@ def rank_batch(items: list[tuple[TradingSignal, int, float]]) -> list[TradingSig
 def vwap_exit_hit(
     bars: list[MinuteBar], entry: Decimal, now: dt.datetime, gap: Decimal, min_gain: Decimal
 ) -> tuple[bool, Decimal | None, Decimal | None]:
-    """(hit, last completed close, VWAP). Only bars whose minute has ended count."""
+    """(hit, last completed close, VWAP). Only bars whose minute has ended count.
+
+    Args:
+        bars: The day's 1-minute bars (naive KST timestamps).
+        entry: Entry price in KRW.
+        now: Current time; bars starting at or after its minute are excluded.
+        gap: Exit when the close is more than this fraction below the session VWAP.
+        min_gain: ...and at least this fraction above ``entry``.
+
+    Returns:
+        ``(hit, last completed close, session VWAP from 09:00)``; ``(False, None, None)``
+        when there are no completed regular-session bars, no volume or ``entry <= 0``.
+    """
     minute = now.replace(tzinfo=None, second=0, microsecond=0)
     # Regular session only, as evaluated: Kiwoom also returns NXT pre/after-market bars.
     done = [b for b in bars if b.ts.time() >= dt.time(9, 0) and b.ts < minute]
@@ -285,6 +367,12 @@ def _entry_time(entry_row: dict[str, Any]) -> dt.datetime | None:
 
     시각을 모를 때 0 시로 떨어지면 하루 전체가 '진입 이후'가 되어 규칙이
     오전 고점을 물고 오작동한다 -- 모르면 쏘지 않는 쪽이 안전하다.
+
+    Args:
+        entry_row: Ledger entry row with an ISO ``ts``.
+
+    Returns:
+        The entry time, or None when ``ts`` is missing or unparseable.
     """
     raw = entry_row.get("ts")
     if not raw:
@@ -303,6 +391,14 @@ def _after_entry(
     진입 분의 봉은 체결 **전** 고가를 담을 수 있으므로 진입 다음 분부터 센다
     (`feat/a-plan` 의 `exit_rule_hit` 트레일링 규칙과 같은 처리). 이 구분이
     없으면 오후에 산 포지션이 오전 고점을 자기 고점으로 착각한다.
+
+    Args:
+        bars: The day's 1-minute bars (naive KST timestamps).
+        now: Current time; bars starting at or after its minute are excluded.
+        entered_at: Entry time; bars from the following minute count as after entry.
+
+    Returns:
+        ``(completed regular-session bars, those after the entry minute)``.
     """
     minute = now.replace(tzinfo=None, second=0, microsecond=0)
     done = [b for b in bars if b.ts.time() >= dt.time(9, 0) and b.ts < minute]
@@ -327,6 +423,18 @@ def breakeven_stop_hit(
 
     트레일링과 다른 점: 진입가 아래로는 절대 자르지 않고, 이익이 난 뒤에만
     켜진다. 완료된 1분봉만 본다(vwap_exit_hit 과 같은 규칙).
+
+    Args:
+        bars: The day's 1-minute bars (naive KST timestamps).
+        entry: Entry price in KRW.
+        now: Current time; only completed bars count.
+        arm_gain: Peak gain (fraction) since entry that arms the stop.
+        buffer: Fraction above ``entry`` that defines the break-even line.
+        entered_at: Entry time; the peak counts bars from the following minute.
+
+    Returns:
+        ``(hit, peak gain since entry, last completed close)``; ``(False, None, None)`` when
+        there are no completed bars after entry or ``entry <= 0``.
     """
     done, since = _after_entry(bars, now, entered_at)
     if not done or not since or entry <= 0:
@@ -355,6 +463,18 @@ def stall_exit_hit(
 
     손실 구간에서는 켜지지 않는다(그쪽은 `breakeven_stop_hit` 과 손절의 몫).
     완료된 1분봉만 본다.
+
+    Args:
+        bars: The day's 1-minute bars (naive KST timestamps).
+        entry: Entry price in KRW.
+        now: Current time; only completed bars count.
+        min_gain: Minimum gain (fraction) at the last close for the exit to fire.
+        stall_minutes: Window of recent post-entry bars that must not make a new high.
+        entered_at: Entry time; only bars from the following minute are compared.
+
+    Returns:
+        ``(hit, gain at the last completed close)``; ``(False, None)`` when there are not
+        more than ``stall_minutes`` post-entry bars, ``entry <= 0`` or ``stall_minutes <= 0``.
     """
     done, since = _after_entry(bars, now, entered_at)
     # 고점 비교는 진입 이후 봉만으로 한다. 오전 고점을 기준으로 삼으면 오후에
@@ -372,7 +492,18 @@ def stall_exit_hit(
 
 
 def add_on_hit(bars: list[MinuteBar], entry: Decimal, now: dt.datetime, min_gain: Decimal) -> bool:
-    """Up >= min_gain vs entry, last completed close above VWAP, MA5 > MA20."""
+    """Up >= min_gain vs entry, last completed close above VWAP, MA5 > MA20.
+
+    Args:
+        bars: The day's 1-minute bars (naive KST timestamps).
+        entry: Entry price in KRW.
+        now: Current time; only completed regular-session bars count.
+        min_gain: Minimum gain (fraction) of the last close over ``entry``.
+
+    Returns:
+        True when all three conditions hold; False with fewer than 20 completed bars, no
+        volume or ``entry <= 0``.
+    """
     minute = now.replace(tzinfo=None, second=0, microsecond=0)
     done = [b for b in bars if b.ts.time() >= dt.time(9, 0) and b.ts < minute]
     volume = sum(b.volume for b in done)
@@ -386,7 +517,14 @@ def add_on_hit(bars: list[MinuteBar], entry: Decimal, now: dt.datetime, min_gain
 
 
 def _disclosure_blocks(ticker: str) -> bool:
-    """True if a hard-severity DART filing exists or the data can't vouch (fail-closed)."""
+    """True if a hard-severity DART filing exists or the data can't vouch (fail-closed).
+
+    Args:
+        ticker: Six-digit KRX code.
+
+    Returns:
+        Whether the add-on must be blocked.
+    """
     from daytrade_it.infrastructure.external.dart_disclosure_db import (  # noqa: PLC0415
         DartDisclosureDB,
         DisclosureDataUnavailable,
@@ -400,6 +538,11 @@ def _disclosure_blocks(ticker: str) -> bool:
 
 
 def _kill_switch_on() -> bool:
+    """Whether the MCP tools' kill-switch file is active.
+
+    Returns:
+        True when trading is stopped by the kill switch.
+    """
     from daytrade_it.interfaces.mcp import tools  # noqa: PLC0415
 
     return stop_file_active(tools._KILL_SWITCH_PATH)
@@ -409,16 +552,35 @@ class _SignalLookup:
     """Minimal `signal_repository` for `execute_trade`'s `get_by_id`."""
 
     def __init__(self) -> None:
+        """Start with no signals."""
         self._signals: dict[UUID, TradingSignal] = {}
 
     def put(self, signal: TradingSignal) -> None:
+        """Store a signal so ``execute_trade`` can look it up.
+
+        Args:
+            signal: The signal to store.
+        """
         self._signals[signal.id] = signal
 
     async def get_by_id(self, signal_id: UUID) -> TradingSignal | None:
+        """Return a stored signal.
+
+        Args:
+            signal_id: The signal's id.
+
+        Returns:
+            The signal, or None if it was never stored.
+        """
         return self._signals.get(signal_id)
 
 
 class AutoTrader:
+    """Enters news BUY signals 1 share at a time and flattens the positions by the close.
+
+    See the module docstring for the entry, exit and safety rules.
+    """
+
     def __init__(
         self,
         broker: BrokerInterface,
@@ -428,6 +590,15 @@ class AutoTrader:
         limits: TradingLimits | None = None,
         clock: Callable[[], dt.datetime] = now_kst,
     ) -> None:
+        """Create a trader.
+
+        Args:
+            broker: Broker used for quotes, account, positions and orders.
+            ledger_dir: Directory of the per-day JSONL ledgers.
+            live: Send real orders when True; otherwise entries and add-ons are dry runs.
+            limits: Trading limits; ``TradingLimits()`` defaults when None.
+            clock: Returns the current KST time.
+        """
         self._broker = broker
         self._live = live
         self._limits = limits or TradingLimits()
@@ -443,9 +614,23 @@ class AutoTrader:
     # -- ledger ----------------------------------------------------------------
 
     def _ledger_path(self, day: dt.date) -> Path:
+        """Ledger file of one trading day.
+
+        Args:
+            day: Trading day.
+
+        Returns:
+            ``<ledger_dir>/<YYYY-MM-DD>.jsonl``.
+        """
         return self._ledger_dir / f"{day.isoformat()}.jsonl"
 
     def _record(self, event: str, **payload: Any) -> None:
+        """Append a row to today's ledger and apply it to the in-memory state.
+
+        Args:
+            event: Ledger event name.
+            **payload: Extra row fields (serialised with ``default=str``).
+        """
         self._ledger_dir.mkdir(parents=True, exist_ok=True)
         row = {"ts": self._clock().isoformat(), "event": event, "live": self._live, **payload}
         with self._ledger_path(self._today()).open("a") as f:
@@ -453,6 +638,11 @@ class AutoTrader:
         self._apply(row)
 
     def _apply(self, row: dict[str, Any]) -> None:
+        """Update the day state from one ledger row (unknown events are ignored).
+
+        Args:
+            row: Ledger row with at least ``event``.
+        """
         s, ev = self._state, row["event"]
         if ev == "baseline":
             s.baseline = {k: int(v) for k, v in row["positions"].items()}
@@ -485,9 +675,15 @@ class AutoTrader:
             s.open_add_on_orders.pop(row["order_id"], None)
 
     def _today(self) -> dt.date:
+        """Return today's date from the clock.
+
+        Returns:
+            The current KST date.
+        """
         return self._clock().date()
 
     def _ensure_day(self) -> None:
+        """On a new day, reset the state and replay that day's ledger if it exists."""
         today = self._today()
         if self._day == today:
             return
@@ -498,6 +694,11 @@ class AutoTrader:
                 self._apply(json.loads(line))
 
     def _ensure_baseline(self) -> bool:
+        """Record today's holdings baseline (with git sha, limits and cash) once.
+
+        Returns:
+            True when a baseline exists or was recorded; False if holdings could not be read.
+        """
         if self._state.baseline is not None:
             return True
         try:
@@ -523,12 +724,31 @@ class AutoTrader:
     # -- entries ---------------------------------------------------------------
 
     async def enter(self, signal: TradingSignal) -> None:
+        """Try to enter 1 share of a BUY signal at the ask through ``execute_trade``.
+
+        Skips (logged as ``auto_trader: entry skipped``) outside the entry window, on a
+        repeat ticker, at the daily or concurrent caps, on a user-held ticker, with no ask,
+        over the notional cap or without deposit cash. When not live, records
+        ``entry_dry_run`` instead of ordering. Broker and ``execute_trade`` errors are
+        logged and recorded, never raised.
+
+        Args:
+            signal: The entry signal.
+
+        Raises:
+            AssertionError: If the baseline is missing after ``_ensure_baseline`` succeeded.
+        """
         self._ensure_day()
         ticker = signal.ticker.value
         now = self._clock()
         lim = self._limits
 
         def skip(reason: str) -> None:
+            """Log an entry skip.
+
+            Args:
+                reason: Why the entry was skipped.
+            """
             logger.info("auto_trader: entry skipped", ticker=ticker, reason=reason)
 
         if signal.direction != SignalDirection.BUY:
@@ -625,7 +845,11 @@ class AutoTrader:
         return None
 
     def _committed(self) -> Decimal:
-        """Limit value of today's entries and add-ons not yet exited."""
+        """Limit value of today's entries and add-ons not yet exited.
+
+        Returns:
+            Committed KRW.
+        """
         s = self._state
         rows = [*s.entries.items(), *s.add_ons.items()]
         return sum(
@@ -640,6 +864,9 @@ class AutoTrader:
         `flat` ticker (exit resolved): a holding there may be another party's
         (A-02). None if the account can't be read (the caller then refuses to
         enter).
+
+        Returns:
+            Number of tickers with a pending entry or a holding above baseline, or None.
         """
         try:
             held = {p.ticker: int(p.quantity) for p in self._broker.get_positions()}
@@ -681,6 +908,9 @@ class AutoTrader:
         Observation only -- no order is sent or cancelled here. One status call
         per open order per `exit_check_every` (the same budget as the chart
         checks; Kiwoom's status is one ka10075 call).
+
+        Args:
+            now: Current time.
         """
         s = self._state
         todo = [
@@ -722,7 +952,17 @@ class AutoTrader:
     def _record_fill_if_done(
         self, order_id: str, ticker: str, role: str, status: OrderStatus
     ) -> bool:
-        """True when nothing is left to fill; writes `fill` if the broker gave a price."""
+        """True when nothing is left to fill; writes `fill` if the broker gave a price.
+
+        Args:
+            order_id: Broker order id.
+            ticker: Six-digit KRX code.
+            role: ``"entry"``, ``"add_on"`` or ``"exit"`` (exit fills are SELL).
+            status: The broker's order status.
+
+        Returns:
+            Whether the order has no remaining quantity.
+        """
         if status.remaining_quantity > 0:
             return False
         if status.filled_quantity > 0 and status.filled_avg_price is not None:
@@ -738,7 +978,13 @@ class AutoTrader:
         return True
 
     def _early_exits(self, now: dt.datetime) -> None:
-        """VWAP-break exits before `flatten_at`; re-price unfilled early sells."""
+        """VWAP-break exits before `flatten_at`; re-price unfilled early sells.
+
+        Also runs the stall and break-even exits and, when no exit fires, the add-on check.
+
+        Args:
+            now: Current time.
+        """
         lim = self._limits
         rules_on = (
             lim.vwap_exit_gap is not None
@@ -832,10 +1078,20 @@ class AutoTrader:
                 self._sell(ticker, qty)
 
     def _add_on(self, ticker: str, bars: list[MinuteBar]) -> None:
-        """One more share of a held ticker (pyramiding), with entry safeguards rebuilt."""
+        """One more share of a held ticker (pyramiding), with entry safeguards rebuilt.
+
+        Args:
+            ticker: Six-digit KRX code already held by the trader.
+            bars: The day's 1-minute bars; the last close anchors the price band.
+        """
         lim = self._limits
 
         def skip(reason: str) -> None:
+            """Log an add-on skip.
+
+            Args:
+                reason: Why the add-on was skipped.
+            """
             logger.info("auto_trader: add-on skipped", ticker=ticker, reason=reason)
 
         if _kill_switch_on():
@@ -887,6 +1143,13 @@ class AutoTrader:
         return None
 
     def _cancel_add_on(self, order_id: str, ticker: str, *, reason: str) -> None:
+        """Resolve a finished add-on order, or cancel a resting one.
+
+        Args:
+            order_id: Broker order id.
+            ticker: Six-digit KRX code.
+            reason: Why it is cancelled (recorded in the ledger).
+        """
         try:
             status = self._broker.get_order_status(order_id)
         except OrderNotFoundError:
@@ -914,15 +1177,36 @@ class AutoTrader:
             self._record("add_on_cancelled", order_id=order_id, ticker=ticker, reason=reason)
 
     def _cancel_pending_add_ons(self, ticker: str | None, *, reason: str) -> None:
+        """Cancel open add-on orders of one ticker, or of all tickers.
+
+        Args:
+            ticker: Six-digit KRX code, or None for every ticker.
+            reason: Why they are cancelled (recorded in the ledger).
+        """
         for order_id, row in list(self._state.open_add_on_orders.items()):
             if ticker is None or row["ticker"] == ticker:
                 self._cancel_add_on(order_id, row["ticker"], reason=reason)
 
     def _own_holdings_for(self, ticker: str) -> int | None:
+        """Shares of one ticker the trader holds.
+
+        Args:
+            ticker: Six-digit KRX code.
+
+        Returns:
+            The trader's shares, or None if positions are unreadable or it holds none.
+        """
         own = self._own_holdings()
         return None if own is None else own.get(ticker)
 
     def _cancel_entry(self, order_id: str, ticker: str, *, reason: str) -> None:
+        """Resolve a finished entry order, or cancel a resting one.
+
+        Args:
+            order_id: Broker order id.
+            ticker: Six-digit KRX code.
+            reason: Why it is cancelled (recorded in the ledger).
+        """
         try:
             status = self._broker.get_order_status(order_id)
         except OrderNotFoundError:
@@ -960,7 +1244,11 @@ class AutoTrader:
             logger.error("auto_trader: cancel refused by broker", order_id=order_id, ticker=ticker)
 
     def _above_baseline(self) -> dict[str, int] | None:
-        """Shares held above the day's baseline, per ticker; None if unreadable."""
+        """Shares held above the day's baseline, per ticker; None if unreadable.
+
+        Returns:
+            Ticker -> positive share count above baseline, or None.
+        """
         try:
             held = {p.ticker: int(p.quantity) for p in self._broker.get_positions()}
         except Exception:
@@ -975,6 +1263,12 @@ class AutoTrader:
 
         Skips tickers never filled and tickers already `flat` (exit resolved):
         a holding there may be another party's on the shared account (A-02).
+
+        Args:
+            above: Shares held above baseline, per ticker.
+
+        Returns:
+            Ticker -> shares to sell, capped at 1 (2 after an add-on).
         """
         s = self._state
         own: dict[str, int] = {}
@@ -988,12 +1282,21 @@ class AutoTrader:
         return own
 
     def _own_holdings(self) -> dict[str, int] | None:
-        """Shares the trader bought today and still holds; None if unreadable."""
+        """Shares the trader bought today and still holds; None if unreadable.
+
+        Returns:
+            Ticker -> shares, or None.
+        """
         above = self._above_baseline()
         return None if above is None else self._own_from(above)
 
     def report_leftovers(self) -> dict[str, int] | None:
-        """Call at shutdown: record and loudly log any share still held."""
+        """Call at shutdown: record and loudly log any share still held.
+
+        Returns:
+            Ticker -> shares the trader still holds (empty when nothing was entered today),
+            or None if positions are unreadable.
+        """
         self._ensure_day()
         if not self._state.entries:
             return {}
@@ -1033,7 +1336,13 @@ class AutoTrader:
             self._exit_or_retry(ticker, own, now)
 
     def _exit_or_retry(self, ticker: str, quantity: int, now: dt.datetime) -> None:
-        """Sell, or re-price a sell still unfilled after `exit_retry_after`."""
+        """Sell, or re-price a sell still unfilled after `exit_retry_after`.
+
+        Args:
+            ticker: Six-digit KRX code.
+            quantity: Shares to sell.
+            now: Current time.
+        """
         prior = self._state.exits.get(ticker)
         if prior is not None:
             if now - dt.datetime.fromisoformat(prior["ts"]) < self._limits.exit_retry_after:
@@ -1058,6 +1367,13 @@ class AutoTrader:
         not the trader's (A-08), so a refused cancel sends nothing this tick:
         the order's status is polled on the next tick, which resolves it if
         gone.
+
+        Args:
+            order_id: Broker order id of the stale exit.
+            ticker: Six-digit KRX code.
+
+        Returns:
+            True only when the broker confirmed the cancel.
         """
         try:
             cancelled = self._broker.cancel_order(order_id)
@@ -1076,6 +1392,14 @@ class AutoTrader:
         return True
 
     def _sell(self, ticker: str, quantity: int) -> None:
+        """Send a LIMIT sell below the bid, discounted more on each retry (capped).
+
+        Records ``exit_dry_run`` when not live; broker errors are logged and recorded.
+
+        Args:
+            ticker: Six-digit KRX code.
+            quantity: Shares to sell.
+        """
         try:
             quote = self._broker.get_quote(ticker)
         except Exception:

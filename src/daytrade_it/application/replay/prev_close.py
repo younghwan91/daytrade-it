@@ -51,6 +51,12 @@ SOURCE = (
 
 @dataclass(frozen=True)
 class FrozenPrevCloses:
+    """Prior closes frozen for one replay day (field meanings in the comments below).
+
+    Attributes:
+        day: The replay (trade) day the closes precede.
+    """
+
     day: dt.date
     #: code -> (close, session date of that bar)
     closes: dict[str, tuple[Decimal, dt.date]]
@@ -70,6 +76,7 @@ class FrozenPrevCloses:
 
     @property
     def prices(self) -> dict[str, Decimal]:
+        """Per code, the after-market-inclusive prior close (``closes`` without dates)."""
         return {c: p for c, (p, _) in self.closes.items()}
 
     @property
@@ -89,6 +96,14 @@ class FrozenPrevCloses:
 
         From REGULAR_CLOSE_FROM the frozen `daily_bars_adjusted` row (`daily`); before it
         (and for files frozen without `daily`) the after-market-inclusive `closes`.
+
+        Args:
+            code: Six-digit KRX code.
+            start: Earliest accepted session date, inclusive (None = unbounded).
+            end: Latest accepted session date, inclusive (None = unbounded).
+
+        Returns:
+            ``(close, session date)``, or None when absent or outside the window.
         """
         src = self.daily if self.daily is not None and self.regular_no_chase else self.closes
         hit = src.get(code)
@@ -101,7 +116,16 @@ class FrozenPrevCloses:
     def regular_input(
         self, code: str, *, before: dt.date, lookback_days: int
     ) -> tuple[Decimal, dt.date] | None:
-        """The regular-session close live's filter would read: none before REGULAR_CLOSE_FROM."""
+        """The regular-session close live's filter would read: none before REGULAR_CLOSE_FROM.
+
+        Args:
+            code: Six-digit KRX code.
+            before: Accept only session dates before this day.
+            lookback_days: Accept only session dates on or after ``before`` minus this many days.
+
+        Returns:
+            ``(KRX regular-session close, session date)``, or None.
+        """
         if not self.regular_no_chase:
             return None
         hit = self.krx.get(code)
@@ -143,10 +167,22 @@ class FrozenPrevCloses:
 
     @property
     def prev_session(self) -> dt.date:
+        """Latest session date among the frozen ``closes``.
+
+        Raises:
+            ValueError: If ``closes`` is empty.
+        """
         return max(d for _, d in self.closes.values())
 
 
 def dump_prev_closes(path: Path, frozen: FrozenPrevCloses) -> None:
+    """Write frozen closes as sorted, indented JSON, creating parent directories.
+
+    Args:
+        path: Output JSON file (overwritten).
+        frozen: Closes to write; ``krx`` is stored next to each ``closes`` entry, so a
+            ``krx`` code without a ``closes`` row is not written.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     row = {
         "day": frozen.day.isoformat(),
@@ -171,6 +207,14 @@ def dump_prev_closes(path: Path, frozen: FrozenPrevCloses) -> None:
 
 
 def load_prev_closes(path: Path) -> FrozenPrevCloses:
+    """Read a file written by ``dump_prev_closes``.
+
+    Args:
+        path: Frozen prev-close JSON file.
+
+    Returns:
+        The frozen closes; ``daily`` is None for files frozen before that field existed.
+    """
     row = json.loads(path.read_text())
     return FrozenPrevCloses(
         day=dt.date.fromisoformat(row["day"]),
@@ -204,6 +248,11 @@ class FrozenPrevCloseDB:
     """
 
     def __init__(self, frozen: FrozenPrevCloses) -> None:
+        """Wrap one day's frozen closes.
+
+        Args:
+            frozen: The replay day's frozen closes.
+        """
         self._frozen = frozen
 
     def get_adjusted_daily_bars(
@@ -213,6 +262,16 @@ class FrozenPrevCloseDB:
         start: dt.date | str | None = None,
         end: dt.date | str | None = None,
     ) -> list[AdjustedDailyBar]:
+        """Serve the frozen daily input as a single close-only bar.
+
+        Args:
+            ticker: Ticker to look up.
+            start: Earliest session date (date or ISO string), inclusive.
+            end: Latest session date (date or ISO string), inclusive.
+
+        Returns:
+            One bar, or an empty list when nothing is frozen in the window.
+        """
         hit = self._frozen.daily_input(
             ticker.value,
             start=None if start is None else _date(start),
@@ -224,6 +283,16 @@ class FrozenPrevCloseDB:
     def get_regular_session_close(
         self, ticker: Ticker, *, before: dt.date, lookback_days: int
     ) -> RegularSessionClose | None:
+        """Serve the frozen regular-session close (none before REGULAR_CLOSE_FROM).
+
+        Args:
+            ticker: Ticker to look up.
+            before: Accept only session dates before this day.
+            lookback_days: Accept only session dates within this many days before ``before``.
+
+        Returns:
+            The regular-session close, or None.
+        """
         return _regular(
             ticker.value,
             self._frozen.regular_input(ticker.value, before=before, lookback_days=lookback_days),
@@ -231,14 +300,40 @@ class FrozenPrevCloseDB:
 
 
 def _daily_bar(code: str, hit: tuple[Decimal, dt.date] | None) -> AdjustedDailyBar | None:
+    """Wrap a frozen ``(close, date)`` as a close-only ``AdjustedDailyBar``.
+
+    Args:
+        code: Six-digit KRX code.
+        hit: Frozen ``(close, session date)``, or None.
+
+    Returns:
+        The bar (source ``replay_frozen``), or None when ``hit`` is None.
+    """
     if hit is None:
         return None
     return AdjustedDailyBar(code=code, date=hit[1], close=float(hit[0]), source="replay_frozen")
 
 
 def _regular(code: str, hit: tuple[Decimal, dt.date] | None) -> RegularSessionClose | None:
+    """Wrap a frozen ``(close, date)`` as a ``RegularSessionClose``.
+
+    Args:
+        code: Six-digit KRX code.
+        hit: Frozen ``(close, session date)``, or None.
+
+    Returns:
+        The regular-session close, or None when ``hit`` is None.
+    """
     return None if hit is None else RegularSessionClose(code=code, date=hit[1], close=float(hit[0]))
 
 
 def _date(v: dt.date | str) -> dt.date:
+    """Coerce a date or ISO ``YYYY-MM-DD`` string to a date.
+
+    Args:
+        v: Date or ISO date string.
+
+    Returns:
+        The date.
+    """
     return v if isinstance(v, dt.date) else dt.date.fromisoformat(v)
