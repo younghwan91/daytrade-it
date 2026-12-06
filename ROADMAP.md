@@ -6,7 +6,7 @@
 - **처리됨**: A-01, A-02, A-03, A-04, A-08, A-16, A-17, A-18 (PR #12). A-05 도 같은 PR 의 `ec842c5` 로 해결됐다 —
   `get_order_status` 가 `OrderNotFoundError` 일 때만 주문을 닫고, 일시 오류는 다음 tick 에 다시 본다(`auto_trader.py:925-942`).
 - **PR #14 에서 처리 중**: A-19, B-06, B-11, B-12.
-- **진행 중**: CI·품질 게이트 #16 (`ci/workflows-and-quality-gates`), 타입 있는 설정·스키마 `refactor/typed-configs-and-schemas`.
+- **진행 중**: CI·품질 게이트 #16 (`ci/workflows-and-quality-gates`), 타입 있는 설정·스키마 #28 (`refactor/typed-configs-and-schemas`).
 
 `R-xx` 는 파일별 심층 리뷰([`docs/code_reviews/`](docs/code_reviews/README.md))의 Medium 중 라이브·게이트 경로에 걸려 이 문서로
 올린 항목이다. 나머지 심층 리뷰 Medium 은 각 파일 문서에 남는다.
