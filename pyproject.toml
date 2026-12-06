@@ -31,17 +31,15 @@ dependencies = [
     "alembic>=1.13.0",
     "redis>=5.0.0",
     "psycopg2-binary>=2.9.9",
-    # ML
-    "xgboost>=2.0.0",
-    "scikit-learn>=1.4.0",
+    # Data
     "pandas>=2.2.0",
     "numpy>=1.26.0",
-    "mlflow>=2.10.0",
-    "optuna>=3.5.0",
+    # scripts/eval/eval_news_prompts.py (spearmanr), scripts/research/build_hourly_dataset.py
+    # (parquet). Both used to arrive only through the dropped ML stack.
+    "scipy>=1.11.0",
+    "pyarrow>=15.0.0",
     # External APIs
     "httpx>=0.26.0",
-    "aiohttp>=3.9.0",
-    "polygon-api-client>=1.14.0",
     "krx-news-client>=0.4.0",
     "kiwoom-client>=0.4.0",
     # 시장 규칙·비용모델·공시 게이트 등 국장 공통 로직의 정본(scalp-it 과 공유).
@@ -51,7 +49,6 @@ dependencies = [
     "typer>=0.9.0",
     "python-dotenv>=1.0.0",
     "tenacity>=8.2.0",
-    "orjson>=3.9.0",
     # application/replay 가 실매매 코드 안의 datetime.now() 를 과거 시각에 고정한다.
     "time-machine>=3.5.1",
 ]

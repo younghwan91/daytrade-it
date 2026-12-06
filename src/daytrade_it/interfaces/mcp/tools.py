@@ -1665,6 +1665,10 @@ async def list_models() -> list[ModelInfo]:
     Returns:
         One entry per subdirectory of the model directory (``settings.ml.model_dir``, else
         ``models``) that has a loadable ``metadata.joblib``; unreadable metadata is skipped.
+
+    Raises:
+        ModuleNotFoundError: If a model directory exists but ``joblib`` (no longer a
+            declared dependency) is not installed.
     """
     ctx = _get_context()
     results: list[ModelInfo] = []
@@ -1677,9 +1681,11 @@ async def list_models() -> list[ModelInfo]:
             if model_path.is_dir():
                 metadata_path = model_path / "metadata.joblib"
                 if metadata_path.exists():
-                    try:
-                        import joblib
+                    # joblib came with the ML stack, which was dropped from the
+                    # dependencies; fail loudly instead of hiding every model.
+                    import joblib
 
+                    try:
                         metadata = joblib.load(metadata_path)
                         results.append(
                             ModelInfo(
