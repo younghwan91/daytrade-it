@@ -403,6 +403,12 @@ class BrokerInterface(ABC):
     behavior across different brokers (paper, Alpaca, IBKR, etc.).
     """
 
+    #: True only when every position ``get_positions`` reports was opened by this process
+    #: (an in-process paper book). A real account is shared with other programs (scalp-it
+    #: uses the same Kiwoom account), so it stays False there. ``AutoTrader`` keeps
+    #: exiting on a damaged-ledger day only when this is True.
+    positions_exclusive: bool = False
+
     @abstractmethod
     def connect(self) -> bool:
         """Establish connection to the broker.
