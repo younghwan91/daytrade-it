@@ -14,6 +14,7 @@ from daytrade_it.shared.errors.exceptions import (
     InsufficientMarginError,
     InvalidSignalError,
     OpenAIAPIError,
+    OrderNotFoundError,
     OrderRejectedError,
     PolygonAPIError,
     RiskLimitExceededError,
@@ -47,5 +48,6 @@ __all__ = [
     # Broker (GPTQ-6xx)
     "BrokerError",
     "OrderRejectedError",
+    "OrderNotFoundError",
     "InsufficientMarginError",
 ]

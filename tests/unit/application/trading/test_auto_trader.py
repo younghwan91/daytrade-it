@@ -30,7 +30,7 @@ from daytrade_it.infrastructure.brokers.base import (
     Position,
     Quote,
 )
-from daytrade_it.shared.errors import BrokerError, OrderRejectedError
+from daytrade_it.shared.errors import BrokerError, OrderNotFoundError, OrderRejectedError
 
 
 class Clock:
@@ -132,7 +132,7 @@ class FakeBroker:
         if order_id in self.filled:
             return self.filled[order_id]
         if order_id not in self.unfilled:
-            raise BrokerError(f"Order not found: {order_id}", broker_name="fake")
+            raise OrderNotFoundError(f"Order not found: {order_id}", broker_name="fake")
         return self.unfilled[order_id]
 
     def cancel_order(self, order_id: str) -> bool:
@@ -779,12 +779,150 @@ async def test_restart_restores_flat_from_exit_resolved_but_not_from_exit_cancel
     broker, clock = FakeBroker(), Clock("15:05")
     broker.positions = {"000001": 1, "000002": 1}  # 000001: another party's now
     trader = _trader(tmp_path, broker, clock)
-    trader.manage()
+    trader._ensure_day()  # replay only: nothing sent yet
 
     assert trader._state.flat == {"000001"}
-    assert trader._state.open_exit_orders == {}
+    assert trader._state.open_exit_orders == {}  # L1 resolved, L2 cancelled
+
+    trader.manage()  # flatten: 000001 is flat, 000002 is re-sold
+
     assert [(o.ticker, o.quantity) for o in _sells(broker)] == [("000002", 1)]
     assert broker.cancelled == []  # L2-exit was already cancelled: not again
+    assert trader._state.flat == {"000001"}
+    assert list(trader._state.open_exit_orders) == ["0000001"]  # the re-sell
+
+
+# -- status lookup errors are not "gone" -------------------------------------------
+
+
+async def _exit_resting_at_1500(tmp_path: Path, broker: FakeBroker) -> tuple[AutoTrader, Clock]:
+    """Entry 0000001 filled (no price, like Kiwoom); flatten sends exit 0000002."""
+    clock = Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal())
+    broker.fill("0000001", "005930")
+    clock.now = clock.now.replace(hour=15, minute=0)
+    trader.manage()
+    assert [o.limit_price for o in _sells(broker)] == [Decimal("70000")]
+    return trader, clock
+
+
+async def test_transient_status_error_on_exit_does_not_mark_flat(tmp_path: Path) -> None:
+    """A failed lookup (rate limit on the shared app key) is not "gone": our
+    share is still sold, re-priced on the next retry."""
+    broker = FakeBroker()
+    trader, clock = await _exit_resting_at_1500(tmp_path, broker)
+    looked_up: list[str] = []
+
+    def rate_limited(order_id: str) -> OrderStatus:
+        looked_up.append(order_id)
+        raise BrokerError("rate limited", broker_name="fake")
+
+    broker.get_order_status = rate_limited  # type: ignore[method-assign]
+    clock.advance(minutes=1)
+    trader.manage()
+
+    assert looked_up == ["0000002"]
+    assert "exit_resolved" not in _events(tmp_path)
+    assert trader._state.flat == set()
+    assert broker.cancelled == ["0000002"]  # stale exit cancelled, then re-priced
+    assert [o.limit_price for o in _sells(broker)] == [Decimal("70000"), Decimal("69650")]
+
+    del broker.get_order_status  # the API answers again
+    broker.fill("0000003", "005930", price="69650")
+    clock.advance(minutes=1)
+    trader.manage()
+    resolved = [r for r in _rows(tmp_path) if r["event"] == "exit_resolved"]
+    assert [(r["order_id"], r["reason"]) for r in resolved] == [("0000003", "filled")]
+    assert trader._state.flat == {"005930"}
+    assert len(_sells(broker)) == 2
+
+
+async def test_order_not_found_on_exit_marks_flat(tmp_path: Path) -> None:
+    broker = FakeBroker()
+    trader, clock = await _exit_resting_at_1500(tmp_path, broker)
+
+    def gone(order_id: str) -> OrderStatus:
+        raise OrderNotFoundError(f"Order not found: {order_id}", broker_name="fake")
+
+    broker.get_order_status = gone  # type: ignore[method-assign]
+    for _ in range(3):
+        clock.advance(minutes=1)
+        trader.manage()
+
+    resolved = [r for r in _rows(tmp_path) if r["event"] == "exit_resolved"]
+    assert [(r["order_id"], r["reason"]) for r in resolved] == [("0000002", "gone")]
+    assert trader._state.flat == {"005930"}
+    assert len(_sells(broker)) == 1
+    assert broker.cancelled == []
+
+
+async def test_transient_status_error_keeps_a_stale_entry_open_until_it_can_cancel(
+    tmp_path: Path,
+) -> None:
+    broker, clock = FakeBroker(), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal())
+
+    def down(_order_id: str) -> OrderStatus:
+        raise BrokerError("network down", broker_name="fake")
+
+    broker.get_order_status = down  # type: ignore[method-assign]
+    clock.advance(minutes=5)
+    trader.manage()  # TTL due, lookup fails: not resolved, not cancelled
+    assert "entry_resolved" not in _events(tmp_path)
+    assert broker.cancelled == []
+    assert "0000001" in trader._state.open_entry_orders
+
+    del broker.get_order_status
+    clock.advance(seconds=10)
+    trader.manage()
+    assert broker.cancelled == ["0000001"]
+    assert _events(tmp_path)[-1] == "entry_cancelled"
+    assert trader._state.never_filled == {"005930"}
+
+
+async def test_flat_ticker_frees_its_concurrent_position_slot(tmp_path: Path) -> None:
+    """After our exit resolved, a holding in that ticker may be another party's:
+    it must not count against `max_open_positions`."""
+    ts = _ledger_ts
+    _write_ledger(
+        tmp_path,
+        [
+            {"ts": ts("10:00"), "event": "baseline", "positions": {}},
+            {
+                "ts": ts("10:00"),
+                "event": "entry_submitted",
+                "ticker": "000001",
+                "order_id": "L1-entry",
+                "limit": "70100",
+                "quantity": 1,
+                "signal_id": "s",
+            },
+            {
+                "ts": ts("10:01"),
+                "event": "entry_resolved",
+                "ticker": "000001",
+                "order_id": "L1-entry",
+                "reason": "filled",
+            },
+            {
+                "ts": ts("10:30"),
+                "event": "exit_submitted",
+                "ticker": "000001",
+                "order_id": "L1-exit",
+                "quantity": 1,
+                "limit": "70000",
+                "attempt": 0,
+            },
+            {"ts": ts("10:31"), "event": "exit_resolved", "ticker": "000001", "order_id": "L1-exit"},
+        ],
+    )
+    broker, clock = FakeBroker(), Clock("11:00")
+    broker.positions = {"000001": 1}  # bought by scalp-it / the user after our exit
+    trader = _trader(tmp_path, broker, clock, limits=TradingLimits(max_open_positions=1))
+    await trader.enter(_signal("000002"))
+    assert [(o.ticker, o.side) for o in broker.orders] == [("000002", OrderSide.BUY)]
 
 
 def test_rank_batch_orders_by_surprise_then_score() -> None:

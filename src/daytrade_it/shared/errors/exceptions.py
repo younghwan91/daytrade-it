@@ -536,6 +536,36 @@ class OrderRejectedError(BrokerError):
         )
 
 
+class OrderNotFoundError(BrokerError):
+    """Raised when an order lookup succeeded but the order is not there.
+
+    Distinct from a failed lookup (a plain `BrokerError`): only this one means
+    the order is gone -- filled, cancelled, or never ours -- so a caller may
+    treat the order as resolved. A failed lookup must be retried instead.
+    """
+
+    error_code = error_codes.ORDER_NOT_FOUND
+
+    def __init__(
+        self,
+        message: str = "Order not found",
+        details: dict[str, Any] | None = None,
+        correlation_id: str | None = None,
+        broker_name: str | None = None,
+        order_id: str | None = None,
+    ) -> None:
+        details = details or {}
+        if order_id:
+            details["order_id"] = order_id
+        super().__init__(
+            message=message,
+            error_code=self.error_code,
+            details=details,
+            correlation_id=correlation_id,
+            broker_name=broker_name,
+        )
+
+
 class InsufficientMarginError(BrokerError):
     """Raised when there is insufficient margin for an order."""
 

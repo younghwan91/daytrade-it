@@ -481,7 +481,7 @@ def test_runtime_data_paths_are_anchored_to_the_repo_root() -> None:
     import news_signal_poller as p
 
     repo = Path(p.__file__).resolve().parents[1]
-    assert p.REPO_ROOT == repo
+    assert repo == p.REPO_ROOT
     assert p.KILL_SWITCH_PATH.is_absolute()
     assert p.KILL_SWITCH_PATH.parts[-2:] == ("data", "live_STOP")
     expected = {
@@ -608,5 +608,5 @@ def test_one_failing_article_does_not_drop_the_batch_or_its_entries(
     assert entered == [["good"]]
     [failed] = [kw for _lvl, ev, kw in log.records if ev == "news_signal_poller: article failed"]
     assert failed == {"article_id": "bad"}
-    assert tools._KILL_SWITCH_PATH == tmp_path / "live_STOP"
+    assert tmp_path / "live_STOP" == tools._KILL_SWITCH_PATH
     assert tools._DART_DB_PATH == news_signal_poller.DART_DB_PATH

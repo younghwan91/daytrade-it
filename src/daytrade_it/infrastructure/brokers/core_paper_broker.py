@@ -29,8 +29,9 @@ order id, would score the wrong trade. The run id (random, fixed per
 instance) keeps ids unique across restarts; an id from an earlier process is
 unknown here. The core broker has no partial fills, so a status is SUBMITTED
 (resting, nothing filled), FILLED (all filled) or CANCELLED. An unknown order
-id raises `BrokerError` from `get_order_status` (like `KiwoomBroker` does for
-an order it can't find) and makes `cancel_order` return False. Only
+id raises `OrderNotFoundError` (a `BrokerError`) from `get_order_status`, like
+`KiwoomBroker` does for an order its lookup did not list, and makes
+`cancel_order` return False. Only
 LIMIT orders are accepted (MARKET is refused, same as live execute_trade).
 Limit prices are rounded to a valid tick exactly like `KiwoomBroker`
 (`round_to_tick(price, KOSPI)`, rounded down) before they reach the paper book.
@@ -64,7 +65,7 @@ from daytrade_it.infrastructure.brokers.base import (
     Quote,
     now_kst,
 )
-from daytrade_it.shared.errors import BrokerError, OrderRejectedError
+from daytrade_it.shared.errors import OrderNotFoundError, OrderRejectedError
 
 __all__ = ["DEFAULT_PAPER_CASH", "CorePaperBroker"]
 
@@ -207,7 +208,9 @@ class CorePaperBroker(BrokerInterface):
     def get_order_status(self, order_id: str) -> OrderStatus:
         tracked = self._orders.get(order_id)
         if tracked is None:
-            raise BrokerError(f"Order not found: {order_id}", broker_name=_BROKER_NAME)
+            raise OrderNotFoundError(
+                f"Order not found: {order_id}", broker_name=_BROKER_NAME, order_id=order_id
+            )
         if tracked.fill is None and not tracked.cancelled:
             self._refresh_resting(tracked.order.ticker)
         qty = tracked.order.quantity

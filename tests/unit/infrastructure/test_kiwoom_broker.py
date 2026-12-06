@@ -26,7 +26,7 @@ from daytrade_it.infrastructure.brokers.kiwoom_broker import (
     _ORIG_ORDER_NO_FIELD,
     KiwoomBroker,
 )
-from daytrade_it.shared.errors import BrokerError, OrderRejectedError
+from daytrade_it.shared.errors import BrokerError, OrderNotFoundError, OrderRejectedError
 
 
 class _FakeOrderModule:
@@ -435,8 +435,22 @@ class TestOrderStatusMapping:
         assert status.remaining_quantity > 0
 
     def test_get_order_status_not_found_raises(self, broker: KiwoomBroker) -> None:
-        with pytest.raises(BrokerError):
+        with pytest.raises(OrderNotFoundError):
             broker.get_order_status("does-not-exist")
+
+    def test_get_order_status_lookup_failure_is_not_order_not_found(
+        self, broker: KiwoomBroker, fake_api: _FakeKiwoomAPI
+    ) -> None:
+        """A failed unfilled-orders call (rate limit on the shared app key) must
+        not read as "gone": AutoTrader resolves an exit only on OrderNotFoundError."""
+
+        def _raise(**kwargs: Any) -> dict[str, Any]:
+            raise RuntimeError("rate limited")
+
+        fake_api.account.unfilled_orders = _raise  # type: ignore[method-assign]
+        with pytest.raises(BrokerError) as excinfo:
+            broker.get_order_status("0000001")
+        assert not isinstance(excinfo.value, OrderNotFoundError)
 
 
 class TestQuoteMapping:

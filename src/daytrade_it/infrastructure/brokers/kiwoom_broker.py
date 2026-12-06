@@ -103,7 +103,7 @@ from daytrade_it.infrastructure.brokers.base import (
     Quote,
     now_kst,
 )
-from daytrade_it.shared.errors import BrokerError, OrderRejectedError
+from daytrade_it.shared.errors import BrokerError, OrderNotFoundError, OrderRejectedError
 
 if TYPE_CHECKING:
     from kiwoom_client import KiwoomAPI
@@ -345,7 +345,11 @@ class KiwoomBroker(BrokerInterface):
         if row is not None:
             return self._map_order_status(order_id, row)
 
-        raise BrokerError(f"Order not found: {order_id}", broker_name="kiwoom")
+        # The lookup worked and the order is not unfilled: filled or gone.
+        # A failed lookup above stays a plain BrokerError (retry, not "gone").
+        raise OrderNotFoundError(
+            f"Order not found: {order_id}", broker_name="kiwoom", order_id=order_id
+        )
 
     @staticmethod
     def _find_unfilled(raw: dict[str, Any], order_id: str) -> dict[str, Any] | None:

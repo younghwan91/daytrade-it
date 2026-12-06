@@ -19,7 +19,7 @@ from daytrade_it.infrastructure.brokers.base import (
     Quote,
 )
 from daytrade_it.infrastructure.brokers.core_paper_broker import CorePaperBroker
-from daytrade_it.shared.errors import BrokerError, OrderRejectedError
+from daytrade_it.shared.errors import BrokerError, OrderNotFoundError, OrderRejectedError
 
 
 class _FakeData:
@@ -164,7 +164,7 @@ def test_market_orders_are_rejected(broker: CorePaperBroker) -> None:
 
 
 def test_unknown_order_status_raises_like_kiwoom(broker: CorePaperBroker) -> None:
-    with pytest.raises(BrokerError):
+    with pytest.raises(OrderNotFoundError):
         broker.get_order_status("P999999")
 
 

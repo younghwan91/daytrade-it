@@ -35,6 +35,9 @@ Safety design follows scalp-it's order-safety audit
   that is still there is logged by `report_leftovers`, never sold blind. A
   stale exit is re-sent only after the broker confirms its cancel
   (`exit_cancelled`); a refused cancel waits for the next tick (A-08).
+  "Gone" means the broker raised `OrderNotFoundError` (its lookup worked and
+  the order was not listed); any other status-lookup error (rate limit on the
+  shared app key, network) resolves nothing and is retried on a later tick.
 - C-3 size: every entry goes through `execute_trade` (1-share hard cap,
   LIMIT-only, price band, kill switch, duplicate-entry and risk gates);
   one entry per ticker per day; daily and concurrent caps below.
@@ -91,6 +94,7 @@ from daytrade_it.infrastructure.brokers.base import (
     OrderType,
     now_kst,
 )
+from daytrade_it.shared.errors import OrderNotFoundError
 from daytrade_it.shared.killswitch import stop_file_active
 from daytrade_it.shared.logging import get_logger
 
@@ -632,17 +636,22 @@ class AutoTrader:
     def _open_position_count(self) -> int | None:
         """Pending entry orders plus shares the trader holds above baseline.
 
-        An entry that was cancelled unfilled frees its slot; None if the
-        account can't be read (the caller then refuses to enter).
+        An entry that was cancelled unfilled frees its slot, and so does a
+        `flat` ticker (exit resolved): a holding there may be another party's
+        (A-02). None if the account can't be read (the caller then refuses to
+        enter).
         """
         try:
             held = {p.ticker: int(p.quantity) for p in self._broker.get_positions()}
         except Exception:
             logger.exception("auto_trader: positions lookup failed")
             return None
-        baseline = self._state.baseline or {}
-        pending = {row["ticker"] for row in self._state.open_entry_orders.values()}
-        holding = {t for t in self._state.entries if held.get(t, 0) - baseline.get(t, 0) > 0}
+        s = self._state
+        baseline = s.baseline or {}
+        pending = {row["ticker"] for row in s.open_entry_orders.values()}
+        holding = {
+            t for t in s.entries if t not in s.flat and held.get(t, 0) - baseline.get(t, 0) > 0
+        }
         return len(pending | holding)
 
     # -- management ------------------------------------------------------------
@@ -687,11 +696,24 @@ class AutoTrader:
             ticker = row["ticker"]
             try:
                 status = self._broker.get_order_status(order_id)
-            except Exception:
-                # Entries: the TTL path (`_cancel_entry`) owns "not found" --
-                # a transient API error must not stop a stale order's cancel.
+            except OrderNotFoundError:
+                # Entries and add-ons: the TTL path (`_cancel_entry`,
+                # `_cancel_add_on`) owns "not found".
                 if role == "exit":
                     self._record("exit_resolved", order_id=order_id, ticker=ticker, reason="gone")
+                continue
+            except Exception:
+                # A failed lookup (rate limit on the shared app key, network)
+                # says nothing about the order: resolving an exit on it would
+                # stop selling our share for the day (A-02). Retried after
+                # `exit_check_every`; nothing is sent from here.
+                logger.warning(
+                    "auto_trader: order status lookup failed (retried)",
+                    order_id=order_id,
+                    ticker=ticker,
+                    role=role,
+                    exc_info=True,
+                )
                 continue
             if self._record_fill_if_done(order_id, ticker, role, status):
                 reason = "filled" if status.filled_quantity > 0 else "gone"
@@ -867,8 +889,18 @@ class AutoTrader:
     def _cancel_add_on(self, order_id: str, ticker: str, *, reason: str) -> None:
         try:
             status = self._broker.get_order_status(order_id)
-        except Exception:
+        except OrderNotFoundError:
             self._record("add_on_resolved", order_id=order_id, ticker=ticker, reason=reason)
+            return
+        except Exception:
+            # Failed lookup: the order may still rest. Keep it open; the next
+            # tick looks again (no cancel or order is sent on a guess).
+            logger.warning(
+                "auto_trader: add-on status lookup failed (retried next tick)",
+                order_id=order_id,
+                ticker=ticker,
+                exc_info=True,
+            )
             return
         if self._record_fill_if_done(order_id, ticker, "add_on", status):
             self._record("add_on_resolved", order_id=order_id, ticker=ticker, reason=reason)
@@ -893,10 +925,20 @@ class AutoTrader:
     def _cancel_entry(self, order_id: str, ticker: str, *, reason: str) -> None:
         try:
             status = self._broker.get_order_status(order_id)
-        except Exception:
+        except OrderNotFoundError:
             # Not in the unfilled list: filled or already gone. Positions
             # are the truth for whether shares exist (N-3).
             self._record("entry_resolved", order_id=order_id, ticker=ticker, reason=reason)
+            return
+        except Exception:
+            # Failed lookup: the order may still rest. Keep it open so the
+            # next tick looks again and cancels it then.
+            logger.warning(
+                "auto_trader: entry status lookup failed (retried next tick)",
+                order_id=order_id,
+                ticker=ticker,
+                exc_info=True,
+            )
             return
         if self._record_fill_if_done(order_id, ticker, "entry", status):
             self._record("entry_resolved", order_id=order_id, ticker=ticker, reason=reason)
@@ -965,8 +1007,8 @@ class AutoTrader:
         unverified = {t: q for t, q in above.items() if t in self._state.flat}
         if unverified:
             # Either another party bought after our exit, or our exit order
-            # vanished without filling (e.g. a status lookup error read as
-            # "gone"). Not sold either way -- check the account by hand.
+            # left the unfilled list without filling (e.g. cancelled outside
+            # this process). Not sold either way -- check the account by hand.
             logger.warning(
                 "auto_trader: held above baseline in tickers whose exit resolved (not sold)",
                 positions=unverified,
