@@ -320,9 +320,9 @@ def test_two_configs_into_one_work_root_keep_independent_ledgers(tmp_path: Path)
     on_disk = [
         [
             json.loads(x)
-            for x in (r.run_dir / "ledger" / f"{DAY}.jsonl").read_text(
-                encoding="utf-8"
-            ).splitlines()
+            for x in (r.run_dir / "ledger" / f"{DAY}.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
         ]
         for r in (one, two)
     ]

@@ -106,7 +106,9 @@ def test_allowlist_is_live() -> None:
     for name, why in ALLOWED.items():
         assert why.strip()
         assert name in names, f"{name} 가 없다 — ALLOWED 에서 뺀다"
-        assert violations(names[name].read_text(encoding="utf-8")), f"{name} 는 이제 규칙에 안 걸린다 — 뺀다"
+        assert violations(names[name].read_text(encoding="utf-8")), (
+            f"{name} 는 이제 규칙에 안 걸린다 — 뺀다"
+        )
 
 
 # -- 위반 주입: 규칙이 죽으면 이 테스트들이 빨개진다 -----------------------------------------
