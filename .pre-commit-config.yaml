@@ -1,5 +1,7 @@
 repos:
   # Ruff - Fast Python linter and formatter
+  # rev 는 uv.lock 의 ruff 버전과 같게 둔다 — 훅과 `uv run ruff`(CI Lint 잡)가 다른 답을 내지 않게.
+  # uv.lock 에서 ruff 를 올리면 여기도 같이 올린다.
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.16.5
     hooks:
@@ -18,6 +20,9 @@ repos:
     hooks:
       - id: trailing-whitespace
       - id: end-of-file-fixer
+      # 추적 파일은 전부 LF 다(git ls-files --eol 확인). CRLF 가 섞여 들어오면 LF 로 고친다.
+      - id: mixed-line-ending
+        args: [--fix=lf]
       - id: check-yaml
         args: [--unsafe]
       - id: check-json
