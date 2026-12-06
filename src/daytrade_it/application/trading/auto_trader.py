@@ -63,7 +63,13 @@ State lives in an append-only JSONL ledger per trading day, so a crash-
 restart resumes with the same baseline, entries, and exits. A ledger line that
 cannot be read back (a write cut by a crash or a full disk) is skipped and the
 rest restored; since the skipped line may have been an order, the trader then
-makes no new entries or add-ons that day and only exits what it restored (#19).
+makes no new entries or add-ons that day. On a shared real account it sends no
+sells either (a lost exit or fill row could make it sell another program's
+share, A-02); only the in-process paper book, whose positions are this
+process's alone (`positions_exclusive`), keeps exiting what was restored.
+Holdings above baseline that no restored entry explains (a lost entry that
+filled) and unsold positions are logged at ERROR every few minutes and at
+shutdown (#19).
 Appends first end a truncated last line so new rows stay readable. The day's
 `baseline` row also carries what a replay needs to rerun the day with the
 code and limits that actually traded it (2026-10-05): the git sha of the
@@ -150,6 +156,10 @@ _EXPOSURE_MULT = 10
 
 #: `git rev-parse HEAD` timeout for the baseline row, seconds.
 _GIT_SHA_TIMEOUT_S = 5
+
+#: On a damaged-ledger day, how often `manage` re-logs (at ERROR) the holdings the restored
+#: ledger cannot account for and, on a shared account, the positions whose exits are suspended.
+_DAMAGED_REPORT_EVERY = dt.timedelta(minutes=5)
 
 
 @dataclass(frozen=True)
@@ -665,6 +675,8 @@ class AutoTrader:
         #: In-memory only: after a restart the first check simply runs at once.
         self._last_exit_check: dict[str, dt.datetime] = {}
         self._last_fill_check: dict[str, dt.datetime] = {}
+        #: Last damaged-ledger report (`_report_damaged_day`); in-memory, like the above.
+        self._last_damage_report: dt.datetime | None = None
 
     # -- ledger ----------------------------------------------------------------
 
@@ -748,7 +760,7 @@ class AutoTrader:
         be parsed or applied is skipped and its number kept in
         ``_DayState.unreadable_lines``: the restored state may then be missing an entry,
         fill or baseline row, so ``enter`` and the add-on refuse new buys for the rest of
-        the day while exits keep running on what was restored.
+        the day; exits run only where `_exits_allowed` (see `manage`).
         """
         today = self._today()
         if self._day == today:
@@ -989,7 +1001,11 @@ class AutoTrader:
     # -- management ------------------------------------------------------------
 
     def manage(self) -> None:
-        """Cancel stale entry orders; flatten from `flatten_at`. Call every tick."""
+        """Cancel stale entry orders; flatten from `flatten_at`. Call every tick.
+
+        On a damaged-ledger day it also reports, throttled, what the ledger cannot account
+        for (`_report_damaged_day`), and runs exits only if `_exits_allowed`.
+        """
         self._ensure_day()
         now = self._clock()
         self._poll_fills(now)
@@ -1000,10 +1016,83 @@ class AutoTrader:
         for order_id, row in list(self._state.open_add_on_orders.items()):
             if now - dt.datetime.fromisoformat(row["ts"]) >= self._limits.entry_order_ttl:
                 self._cancel_add_on(order_id, row["ticker"], reason="ttl")
+        if self._state.unreadable_lines:
+            self._report_damaged_day(now)
         if now.time() >= self._limits.flatten_at:
             self.flatten()
-        else:
+        elif self._exits_allowed():
             self._early_exits(now)
+
+    # -- damaged ledger (#19) -----------------------------------------------------
+
+    def _exits_allowed(self) -> bool:
+        """Whether sells may be sent today.
+
+        Always on an intact ledger. On a damaged one a lost ``exit_submitted`` /
+        ``exit_resolved`` / ``fill`` row means the trader cannot tell its own share from
+        one another program (scalp-it, the user) holds on the same account, so selling
+        could sell theirs (A-02). Exits then run only when the broker's positions are this
+        process's alone (``positions_exclusive``: the in-process paper book).
+
+        Returns:
+            True when exits may run.
+        """
+        if not self._state.unreadable_lines:
+            return True
+        return bool(getattr(self._broker, "positions_exclusive", False))
+
+    def _untracked(self, above: Mapping[str, int]) -> dict[str, int]:
+        """Holdings above baseline in tickers the restored ledger has no entry for.
+
+        On a damaged day these may be an entry whose ``entry_submitted`` row was lost and
+        that filled later: it is in no open-order list (no TTL cancel) and not in
+        ``entries`` (never sold), so it is only ever reported, never traded.
+
+        Args:
+            above: Shares held above baseline, per ticker.
+
+        Returns:
+            Ticker -> shares not explained by any restored entry.
+        """
+        return {t: q for t, q in above.items() if t not in self._state.entries}
+
+    def _log_damage(self, above: Mapping[str, int]) -> None:
+        """Log at ERROR what a damaged ledger leaves unaccounted for or unsold.
+
+        Args:
+            above: Shares held above baseline, per ticker.
+        """
+        untracked = self._untracked(above)
+        if untracked:
+            logger.error(
+                "auto_trader: LEDGER DAMAGED -- held above baseline with no restored entry "
+                "(not sold; check the account by hand)",
+                positions=untracked,
+                baseline_restored=self._state.baseline is not None,
+                unreadable_lines=self._state.unreadable_lines[:MAX_LOGGED_LINE_NUMBERS],
+            )
+        if not self._exits_allowed():
+            own = self._own_from(above)
+            if own:
+                logger.error(
+                    "auto_trader: LEDGER DAMAGED -- exits suspended on a shared account "
+                    "(not sold; check the account by hand)",
+                    positions=own,
+                )
+
+    def _report_damaged_day(self, now: dt.datetime) -> None:
+        """Run `_log_damage` at most once per `_DAMAGED_REPORT_EVERY`.
+
+        Args:
+            now: Current time.
+        """
+        last = self._last_damage_report
+        if last is not None and now - last < _DAMAGED_REPORT_EVERY:
+            return
+        self._last_damage_report = now
+        above = self._above_baseline()
+        if above is not None:
+            self._log_damage(above)
 
     # -- fills -----------------------------------------------------------------
 
@@ -1434,16 +1523,23 @@ class AutoTrader:
     def report_leftovers(self) -> dict[str, int] | None:
         """Call at shutdown: record and loudly log any share still held.
 
+        On a damaged-ledger day it also logs, at ERROR, holdings above baseline that no
+        restored entry explains (a lost entry that filled) -- even when no entry was
+        restored at all.
+
         Returns:
             Ticker -> shares the trader still holds (empty when nothing was entered today),
             or None if positions are unreadable.
         """
         self._ensure_day()
-        if not self._state.entries:
+        damaged = bool(self._state.unreadable_lines)
+        if not self._state.entries and not damaged:
             return {}
         above = self._above_baseline()
         if above is None:
             return None
+        if damaged:
+            self._log_damage(above)
         own = self._own_from(above)
         if own:
             logger.error("auto_trader: POSITIONS LEFT OPEN AT SHUTDOWN", positions=own)
@@ -1463,13 +1559,20 @@ class AutoTrader:
         return own
 
     def flatten(self) -> None:
-        """Sell what the trader bought today (never the user's baseline shares)."""
+        """Sell what the trader bought today (never the user's baseline shares).
+
+        Resting entry and add-on orders are cancelled first. On a damaged-ledger day on a
+        shared account (`_exits_allowed` False) nothing is sold; `manage` and
+        `report_leftovers` log what is left.
+        """
         self._ensure_day()
         if not self._state.entries:
             return
         for order_id, row in list(self._state.open_entry_orders.items()):
             self._cancel_entry(order_id, row["ticker"], reason="flatten")
         self._cancel_pending_add_ons(None, reason="flatten")
+        if not self._exits_allowed():
+            return
 
         own_holdings = self._own_holdings()
         if own_holdings is None:
