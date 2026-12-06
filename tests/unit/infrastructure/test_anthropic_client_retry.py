@@ -65,7 +65,10 @@ async def _client(
     jitter: float = 0.0,
 ) -> AnthropicClient:
     client = AnthropicClient(
-        api_key="test-key", sleep=fake.sleep, clock=fake.clock, jitter=lambda: jitter
+        api_key="test-key",  # pragma: allowlist secret
+        sleep=fake.sleep,
+        clock=fake.clock,
+        jitter=lambda: jitter,
     )
     await client.close()
     client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
