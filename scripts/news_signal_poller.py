@@ -142,6 +142,13 @@ DETAIL_ARCHIVE_DIR = DATA_DIR / "toss_detail"
 DETAIL_HTTP_HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36"
 }
+#: Timeout of the Toss article-detail client, seconds.
+DETAIL_HTTP_TIMEOUT_S = 15
+#: Liquid ticker (Samsung Electronics) whose bars stand in for "the market traded that day"
+#: at startup: the previous trading day and the prior session's regular minute bars.
+SESSION_PROBE_CODE = "005930"
+#: Calendar days searched back for that previous session (covers long holidays).
+PRIOR_SESSION_LOOKBACK_DAYS = 14
 
 
 def kill_switch_active() -> bool:
@@ -740,7 +747,9 @@ def log_no_chase_basis(
     # (Also warms the minute_bars chunk; the first cold read took ~15 s on 2026-10-13.)
     try:
         regular = db_client.get_regular_session_close(
-            Ticker(value="005930"), before=today, lookback_days=14
+            Ticker(value=SESSION_PROBE_CODE),
+            before=today,
+            lookback_days=PRIOR_SESSION_LOOKBACK_DAYS,
         )
     except Exception:
         logger.exception("news_signal_poller: regular-close startup check failed, continuing")
@@ -801,8 +810,8 @@ async def _run_locked(
     try:
         stocks = db_client.get_stock_master()
         prior_bars = db_client.get_adjusted_daily_bars(
-            Ticker(value="005930"),
-            start=today - dt.timedelta(days=14),
+            Ticker(value=SESSION_PROBE_CODE),
+            start=today - dt.timedelta(days=PRIOR_SESSION_LOOKBACK_DAYS),
             end=today - dt.timedelta(days=1),
         )
     except Exception:
@@ -877,7 +886,7 @@ async def _run_locked(
         async with (
             AnthropicClient() as claude,
             TossNewsClient() as news_client,
-            httpx.AsyncClient(headers=DETAIL_HTTP_HEADERS, timeout=15) as http,
+            httpx.AsyncClient(headers=DETAIL_HTTP_HEADERS, timeout=DETAIL_HTTP_TIMEOUT_S) as http,
         ):
             next_news_poll = dt.datetime.now(KST)
             kill_logged = False

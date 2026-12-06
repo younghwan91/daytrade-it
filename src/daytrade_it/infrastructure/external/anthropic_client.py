@@ -376,6 +376,11 @@ def build_prompt(
 DEFAULT_MODEL = "claude-haiku-5-5"
 _MAX_OUTPUT_TOKENS = 400
 _MAX_RETRIES = 2
+#: Messages API endpoint and the `anthropic-version` header it is called with.
+_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
+_ANTHROPIC_VERSION = "2023-06-01"
+#: Per-request timeout of the shared `httpx.AsyncClient`, seconds.
+_HTTP_TIMEOUT_S = 30.0
 
 
 def request_payload(model: str, system: str, user: str) -> dict[str, Any]:
@@ -443,7 +448,7 @@ class AnthropicClient:
             raise ExternalAPIError("ANTHROPIC_API_KEY not set")
         self._api_key = key
         self._model = model
-        self._client = httpx.AsyncClient(timeout=30.0)
+        self._client = httpx.AsyncClient(timeout=_HTTP_TIMEOUT_S)
 
     async def close(self) -> None:
         """Close the underlying HTTP client."""
@@ -479,10 +484,10 @@ class AnthropicClient:
             httpx.HTTPStatusError: If the API answers with a non-2xx status.
         """
         response = await self._client.post(
-            "https://api.anthropic.com/v1/messages",
+            _MESSAGES_URL,
             headers={
                 "x-api-key": self._api_key,
-                "anthropic-version": "2023-06-01",
+                "anthropic-version": _ANTHROPIC_VERSION,
                 "content-type": "application/json",
             },
             json=request_payload(self._model, system, user),

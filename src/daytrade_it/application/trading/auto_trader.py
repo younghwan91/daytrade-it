@@ -121,6 +121,31 @@ from daytrade_it.shared.logging import get_logger
 
 logger = get_logger(__name__)
 
+#: Regular session open (KST). Kiwoom also returns NXT pre-market bars; the exit and
+#: add-on rules count only bars from here, as evaluated.
+_REGULAR_SESSION_OPEN = dt.time(9, 0)
+
+#: Deposit cash must cover the ask times this (fees and slippage headroom); Kiwoom's
+#: orderable amount includes margin, so the check uses deposit cash.
+_CASH_BUFFER = Decimal("1.01")
+
+#: Moving-average windows (1-minute closes) of the add-on trend check: MA5 > MA20.
+_ADD_ON_MA_FAST = 5
+_ADD_ON_MA_SLOW = 20
+
+#: Shares per add-on order, and the most the trader sells of a ticker: one entry share,
+#: two after an add-on.
+_ADD_ON_QUANTITY = Decimal(1)
+_SHARES_PER_ENTRY = 1
+_SHARES_AFTER_ADD_ON = 2
+
+#: core `RiskGate.check_total_exposure` allows `max_position_value` times this, so
+#: `max_trader_exposure` is divided by it to set the account-exposure cap.
+_EXPOSURE_MULT = 10
+
+#: `git rev-parse HEAD` timeout for the baseline row, seconds.
+_GIT_SHA_TIMEOUT_S = 5
+
 
 @dataclass(frozen=True)
 class TradingLimits:
@@ -298,7 +323,7 @@ def _git_sha() -> str | None:
             cwd=Path(__file__).resolve().parent,
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=_GIT_SHA_TIMEOUT_S,
             check=False,
         )
     except Exception:
@@ -373,7 +398,7 @@ def vwap_exit_hit(
     """
     minute = now.replace(tzinfo=None, second=0, microsecond=0)
     # Regular session only, as evaluated: Kiwoom also returns NXT pre/after-market bars.
-    done = [b for b in bars if b.ts.time() >= dt.time(9, 0) and b.ts < minute]
+    done = [b for b in bars if b.ts.time() >= _REGULAR_SESSION_OPEN and b.ts < minute]
     volume = sum(b.volume for b in done)
     if not done or volume <= 0 or entry <= 0:
         return False, None, None
@@ -422,7 +447,7 @@ def _after_entry(
         ``(completed regular-session bars, those after the entry minute)``.
     """
     minute = now.replace(tzinfo=None, second=0, microsecond=0)
-    done = [b for b in bars if b.ts.time() >= dt.time(9, 0) and b.ts < minute]
+    done = [b for b in bars if b.ts.time() >= _REGULAR_SESSION_OPEN and b.ts < minute]
     after = entered_at.replace(tzinfo=None, second=0, microsecond=0) + dt.timedelta(minutes=1)
     return done, [b for b in done if b.ts >= after]
 
@@ -526,14 +551,14 @@ def add_on_hit(bars: list[MinuteBar], entry: Decimal, now: dt.datetime, min_gain
         volume or ``entry <= 0``.
     """
     minute = now.replace(tzinfo=None, second=0, microsecond=0)
-    done = [b for b in bars if b.ts.time() >= dt.time(9, 0) and b.ts < minute]
+    done = [b for b in bars if b.ts.time() >= _REGULAR_SESSION_OPEN and b.ts < minute]
     volume = sum(b.volume for b in done)
-    if len(done) < 20 or volume <= 0 or entry <= 0:
+    if len(done) < _ADD_ON_MA_SLOW or volume <= 0 or entry <= 0:
         return False
     close = done[-1].close
     vwap = sum(b.close * b.volume for b in done) / volume
-    ma5 = sum(b.close for b in done[-5:]) / 5
-    ma20 = sum(b.close for b in done[-20:]) / 20
+    ma5 = sum(b.close for b in done[-_ADD_ON_MA_FAST:]) / _ADD_ON_MA_FAST
+    ma20 = sum(b.close for b in done[-_ADD_ON_MA_SLOW:]) / _ADD_ON_MA_SLOW
     return close / entry - 1 >= min_gain and close > vwap and ma5 > ma20
 
 
@@ -815,7 +840,7 @@ class AutoTrader:
             logger.exception("auto_trader: account lookup failed", ticker=ticker)
             return None
         committed = self._committed()
-        if cash - committed < quote.ask * Decimal("1.01"):
+        if cash - committed < quote.ask * _CASH_BUFFER:
             return skip(f"insufficient deposit cash ({cash} - {committed} committed)")
 
         if not self._live:
@@ -835,7 +860,7 @@ class AutoTrader:
                 broker=self._broker,
                 risk_manager=RiskManager(
                     # check_total_exposure allows max_position_value * 10.
-                    RiskConfig(max_position_value=self._limits.max_trader_exposure / 10)
+                    RiskConfig(max_position_value=self._limits.max_trader_exposure / _EXPOSURE_MULT)
                 ),
             )
         )
@@ -1152,7 +1177,7 @@ class AutoTrader:
         committed = self._committed()
         if committed + quote.ask > lim.max_trader_exposure:
             return skip(f"exposure cap ({committed} + {quote.ask} > {lim.max_trader_exposure})")
-        if cash - committed < quote.ask * Decimal("1.01"):
+        if cash - committed < quote.ask * _CASH_BUFFER:
             return skip(f"insufficient deposit cash ({cash} - {committed} committed)")
         try:
             blocked = _disclosure_blocks(ticker)
@@ -1171,7 +1196,7 @@ class AutoTrader:
             result = self._broker.place_order(
                 Order(
                     ticker=ticker,
-                    quantity=Decimal(1),
+                    quantity=_ADD_ON_QUANTITY,
                     side=OrderSide.BUY,
                     order_type=OrderType.LIMIT,
                     limit_price=quote.ask,
@@ -1341,7 +1366,7 @@ class AutoTrader:
         for ticker in s.entries:
             if ticker in s.never_filled or ticker in s.flat:
                 continue
-            cap = 2 if ticker in s.add_ons else 1
+            cap = _SHARES_AFTER_ADD_ON if ticker in s.add_ons else _SHARES_PER_ENTRY
             qty = min(above.get(ticker, 0), cap)
             if qty > 0:
                 own[ticker] = qty

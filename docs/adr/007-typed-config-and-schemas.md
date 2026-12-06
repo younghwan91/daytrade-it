@@ -68,6 +68,14 @@ Accepted (2026-12-07). 동작은 바꾸지 않는 리팩터링이다. 루트 `Se
 (`anthropic_client`, `toss_news_client`, `news_entry`, `auto_trader`, poller).
 `entry_filter`·`mention_prefilter`·`tools.execute_trade` 는 이미 이름 있는 상수만 쓴다.
 
+| 모듈 | 상수 (값) |
+|---|---|
+| `anthropic_client` | `_MESSAGES_URL`, `_ANTHROPIC_VERSION`("2023-06-01"), `_HTTP_TIMEOUT_S`(30.0) |
+| `toss_news_client` | `_SUMMARY_FALLBACK_CHARS`(500), `FULL_BODY_MAX_CHARS`(3000, `extract_full_body` 기본값) |
+| `news_entry` | `_ARTICLE_TITLE_MAX_CHARS`(200, 신호 메타데이터에 저장되는 제목 길이) |
+| `auto_trader` | `_REGULAR_SESSION_OPEN`(09:00), `_CASH_BUFFER`(1.01), `_ADD_ON_MA_FAST`/`_SLOW`(5/20), `_ADD_ON_QUANTITY`(1), `_SHARES_PER_ENTRY`/`_SHARES_AFTER_ADD_ON`(1/2), `_EXPOSURE_MULT`(10), `_GIT_SHA_TIMEOUT_S`(5) |
+| poller | `DETAIL_HTTP_TIMEOUT_S`(15), `SESSION_PROBE_CODE`("005930"), `PRIOR_SESSION_LOOKBACK_DAYS`(14, 기동 시 두 조회가 같은 값을 쓴다) |
+
 `TradingLimits` 에는 **필드를 더하지 않는다.** `limits_to_strings` 가 모든 필드를
 `baseline` 장부 행에 쓰므로, 필드를 하나 더하면 장부 바이트가 바뀌고 리플레이
 (`limits_from_strings`)가 읽는 입력도 바뀐다.

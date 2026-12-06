@@ -57,6 +57,12 @@ TOSS_NEWS_NAMESPACE = UUID("b6a0f6a0-8e3b-4b1a-9b8a-6a2f2f2b9a1a")
 #: the domain NewsArticle's ``content`` (min_length=1) is never violated.
 _EMPTY_CONTENT_FALLBACK = "(no content provided by Toss)"
 
+#: When Toss gives no summary, the domain summary is the content cut to this many characters.
+_SUMMARY_FALLBACK_CHARS = 500
+
+#: Default cap on the full-body text `extract_full_body` returns (the v4 shadow prompt's body).
+FULL_BODY_MAX_CHARS = 3000
+
 
 def _new_seen_cache() -> Deduplicator[KrxNewsArticle]:
     """Dedup cache keyed by the library's stable ``NewsArticle.id``.
@@ -88,7 +94,9 @@ def map_toss_article_to_domain(article: KrxNewsArticle) -> NewsArticle:
     article_id = uuid5(TOSS_NEWS_NAMESPACE, article.id)
 
     content = article.content or article.summary or article.title or _EMPTY_CONTENT_FALLBACK
-    summary = article.summary or (article.content[:500] if article.content else None)
+    summary = article.summary or (
+        article.content[:_SUMMARY_FALLBACK_CHARS] if article.content else None
+    )
 
     valid_tickers: list[Ticker] = []
     for ticker_str in article.tickers:
@@ -292,7 +300,7 @@ async def fetch_article_detail(client: httpx.AsyncClient, url: str) -> dict | No
     return {"news_id": news_id, **detail}
 
 
-def extract_full_body(detail: dict, max_chars: int = 3000) -> str:
+def extract_full_body(detail: dict, max_chars: int = FULL_BODY_MAX_CHARS) -> str:
     """Article text from a detail payload: body blocks only, HTML tags stripped.
 
     Args:

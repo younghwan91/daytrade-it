@@ -26,6 +26,9 @@ from daytrade_it.infrastructure.external.quant_airflow_db_client import (
 #: No-chase basis fields copied from the filter signal onto the composite.
 _BASIS_KEYS = ("prev_close", "prev_close_date", "prev_close_source")
 
+#: The article title stored in the composite signal's metadata is cut to this length.
+_ARTICLE_TITLE_MAX_CHARS = 200
+
 
 @dataclass(frozen=True)
 class EntryCandidate:
@@ -124,7 +127,7 @@ def build_entry_candidate(
             "metadata": {
                 **composite.metadata,
                 "prompt_version": PROMPT_VERSION,
-                "article_title": article.title[:200],
+                "article_title": article.title[:_ARTICLE_TITLE_MAX_CHARS],
                 "subject": features.subject,
                 "material_type": features.material_type,
                 "surprise": features.surprise,
