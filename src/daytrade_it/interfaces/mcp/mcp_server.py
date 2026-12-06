@@ -31,7 +31,7 @@ from daytrade_it.interfaces.mcp.tools import (
     get_mcp_tools,
     get_tool_by_name,
 )
-from daytrade_it.shared.logging import get_logger
+from daytrade_it.shared.logging import configure_logging, get_logger
 
 logger = get_logger(__name__)
 
@@ -569,8 +569,20 @@ def create_server(
     return MCPServer(context=context)
 
 
+def configure_stdio_logging() -> None:
+    """Send log lines to stderr: on the stdio transport stdout carries only JSON-RPC.
+
+    ``get_logger`` auto-configures a stdout handler on first use, which would
+    interleave log lines with protocol responses and corrupt the client's stream.
+    """
+    configure_logging(stream=sys.stderr)
+
+
 async def main() -> None:
     """Main entry point for running the MCP server."""
+    # First, before anything (create_server, MCPServer.__init__) logs.
+    configure_stdio_logging()
+
     import os
 
     # Get API keys from environment
