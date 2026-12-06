@@ -17,6 +17,7 @@ from daytrade_it.shared.errors.exceptions import (
     OrderNotFoundError,
     OrderRejectedError,
     PolygonAPIError,
+    PreOrderReadError,
     RiskLimitExceededError,
     TiingoAPIError,
     ValidationError,
@@ -50,4 +51,5 @@ __all__ = [
     "OrderRejectedError",
     "OrderNotFoundError",
     "InsufficientMarginError",
+    "PreOrderReadError",
 ]

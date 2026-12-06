@@ -151,8 +151,8 @@ def generate_no_chase_confirmation(
 ) -> TradingSignal | None:
     """TECHNICAL BUY if the price is not already up > MAX_PRE_ENTRY_MOVE, else None.
 
-    A ``DatabaseError`` from the regular-session close lookup is caught and the daily close
-    is used instead.
+    A ``DatabaseError`` from either prior-close lookup (daily bar or regular-session close) is
+    caught and the other one is used; with both failing there is no prior close and no signal.
 
     Args:
         ticker: Ticker to check.
@@ -166,7 +166,8 @@ def generate_no_chase_confirmation(
         the move exceeds ``MAX_PRE_ENTRY_MOVE``.
 
     Raises:
-        Exception: Errors from ``broker.get_quote`` and ``get_adjusted_daily_bars`` propagate.
+        Exception: Errors from ``broker.get_quote`` and non-``DatabaseError`` errors from the
+            DB client propagate.
     """
     quote = broker.get_quote(ticker.value)
     current_price = quote.last_price or quote.mid_price
@@ -175,12 +176,26 @@ def generate_no_chase_confirmation(
         return None
 
     today = dt.date.today()
-    bars = db_client.get_adjusted_daily_bars(
-        ticker, start=today - dt.timedelta(days=LOOKBACK_DAYS), end=today - dt.timedelta(days=1)
-    )
-    # The minute_bars read is the slow one (cold chunks took ~15 s on 2026-10-13; the
-    # poller's client has a statement timeout). A failure must not drop the pair: fall
-    # back to the daily close, as for a ticker without minute bars, and say why.
+    # Either DB read may fail (the poller's client has a statement timeout). A failure of
+    # one must not drop the pair -- the pair is judged once and never re-judged -- so the
+    # other close is used: `choose_prev_close` with the failed side as None, as for a
+    # ticker without that data. Both failing leaves no prior close: no entry (fail-safe).
+    daily_error: str | None = None
+    try:
+        bars = db_client.get_adjusted_daily_bars(
+            ticker,
+            start=today - dt.timedelta(days=LOOKBACK_DAYS),
+            end=today - dt.timedelta(days=1),
+        )
+    except DatabaseError as exc:
+        bars, daily_error = [], str(exc)
+        logger.warning(
+            "entry_filter: daily bar read failed, regular-session close only",
+            ticker=ticker.value,
+            daily_error=daily_error,
+        )
+    # The minute_bars read is the slow one (cold chunks took ~15 s on 2026-10-13). A failure
+    # falls back to the daily close, as for a ticker without minute bars, and says why.
     regular_error: str | None = None
     try:
         regular = db_client.get_regular_session_close(
@@ -191,7 +206,10 @@ def generate_no_chase_confirmation(
     prev = choose_prev_close(bars[-1] if bars else None, regular)
     if prev is None:
         logger.warning(
-            "entry_filter: no prior daily close", ticker=ticker.value, regular_error=regular_error
+            "entry_filter: no prior daily close",
+            ticker=ticker.value,
+            daily_error=daily_error,
+            regular_error=regular_error,
         )
         return None
     if prev.source == DAILY_FALLBACK:

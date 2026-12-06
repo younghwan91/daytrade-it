@@ -792,3 +792,44 @@ class InsufficientMarginError(BrokerError):
             correlation_id=correlation_id,
             broker_name=broker_name,
         )
+
+
+class PreOrderReadError(BrokerError):
+    """Raised when a broker read needed before ordering failed; no order was sent.
+
+    ``execute_trade`` reads the quote (price band), the holdings (duplicate entry) and the
+    account and positions (risk gate) before ``place_order``. When one of those reads
+    raises, the order is refused fail-closed and this error says so -- distinct from a
+    policy refusal (``ValueError``: kill switch, band, risk gate) and from a failure
+    during or after submission (any other exception: the order may be live).
+    """
+
+    error_code = error_codes.PRE_ORDER_READ_FAILED
+
+    def __init__(
+        self,
+        message: str = "Broker read before ordering failed",
+        details: dict[str, Any] | None = None,
+        correlation_id: str | None = None,
+        broker_name: str | None = None,
+        read: str | None = None,
+    ) -> None:
+        """Create a pre-order read error.
+
+        Args:
+            message: Human-readable error message.
+            details: Additional context.
+            correlation_id: Optional ID for tracing across services.
+            broker_name: Broker whose read failed.
+            read: Which read failed (e.g. ``"quote"``), added to ``details`` when given.
+        """
+        details = details or {}
+        if read:
+            details["read"] = read
+        super().__init__(
+            message=message,
+            error_code=self.error_code,
+            details=details,
+            correlation_id=correlation_id,
+            broker_name=broker_name,
+        )

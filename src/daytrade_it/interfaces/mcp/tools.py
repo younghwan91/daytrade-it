@@ -21,6 +21,7 @@ from uuid import UUID, uuid5
 from krx_quant_core.runtime import DataSpec, Run, start_run
 from pydantic import BaseModel, Field
 
+from daytrade_it.shared.errors import PreOrderReadError
 from daytrade_it.shared.killswitch import stop_file_active
 from daytrade_it.shared.runtime_host import require_backtest_host
 
@@ -876,6 +877,32 @@ def _kill_switch_active() -> bool:
     return stop_file_active(_KILL_SWITCH_PATH)
 
 
+def _pre_order_read[R](what: str, read: Callable[[], R]) -> R:
+    """Run one broker read that ``execute_trade`` needs before ``place_order``.
+
+    Fail-closed: any error refuses the order. It is re-raised as ``PreOrderReadError``
+    so the caller can tell "no order was sent" apart from a failure during or after
+    submission (where the order may be live).
+
+    Args:
+        what: Name of the read for the message and ``details["read"]`` (e.g. ``"quote"``).
+        read: The broker call.
+
+    Returns:
+        Whatever ``read`` returns.
+
+    Raises:
+        PreOrderReadError: If ``read`` raises.
+    """
+    try:
+        return read()
+    except Exception as exc:
+        raise PreOrderReadError(
+            f"Could not read {what} before ordering -- no order sent (fail-closed): {exc}",
+            read=what,
+        ) from exc
+
+
 @mcp_tool(
     name="execute_trade",
     description="Execute a trade based on a trading signal",
@@ -919,9 +946,11 @@ async def execute_trade(
         ValueError: If the signal repository or broker is missing, the kill switch is
             active, the order type is not LIMIT, ``limit_price`` is missing, ``signal_id``
             is not a UUID, the signal is missing or expired, no usable reference price
-            exists, ``limit_price`` is outside the price band, positions cannot be read, a
-            BUY duplicates a holding or a SELL has no holding, DART disclosure data is
-            unavailable for a BUY, or the risk gate rejects the trade.
+            exists, ``limit_price`` is outside the price band, a BUY duplicates a holding
+            or a SELL has no holding, DART disclosure data is unavailable for a BUY, or the
+            risk gate rejects the trade.
+        PreOrderReadError: If a broker read before ordering (quote, holdings, account,
+            positions) fails. No order was sent.
     """
     ctx = _get_context()
 
@@ -964,7 +993,11 @@ async def execute_trade(
     # exchange. Fail-closed if no reference price is available at all --
     # a limit order with no sanity check behind it is exactly what this
     # gate exists to prevent, not a case to silently let through.
-    quote = ctx.broker.get_quote(signal.ticker.value)
+    # Every broker read below runs through `_pre_order_read`: a failed read refuses
+    # the order with `PreOrderReadError` ("no order sent"), which AutoTrader records
+    # apart from `entry_unknown` (a failure at or after `place_order`, order maybe live).
+    broker = ctx.broker
+    quote = _pre_order_read("quote", lambda: broker.get_quote(signal.ticker.value))
     reference_price = quote.last_price or quote.mid_price
     if not reference_price or reference_price <= 0:
         raise ValueError(
@@ -989,12 +1022,7 @@ async def execute_trade(
     # a SELL signal on a ticker we don't hold is a no-holdings sell
     # (scalp-it audit C-4 "무보유 매도 금지") -- refuse it here rather than
     # let Kiwoom reject it after the fact.
-    try:
-        current_positions_raw = ctx.broker.get_positions()
-    except Exception as exc:
-        raise ValueError(
-            f"Could not verify current positions before ordering (fail-closed): {exc}"
-        ) from exc
+    current_positions_raw = _pre_order_read("holdings", broker.get_positions)
     holding = any(p.ticker == signal.ticker.value and p.quantity > 0 for p in current_positions_raw)
     if side == OrderSide.BUY and holding:
         raise ValueError(
@@ -1019,8 +1047,10 @@ async def execute_trade(
     if ctx.risk_manager is None:
         ctx.risk_manager = _default_risk_manager()
 
-    risk_account = _risk_manager_account_from_broker(ctx.broker.get_account())
-    risk_positions = _risk_manager_positions_from_broker(ctx.broker.get_positions())
+    account_raw = _pre_order_read("account", broker.get_account)
+    positions_raw = _pre_order_read("positions", broker.get_positions)
+    risk_account = _risk_manager_account_from_broker(account_raw)
+    risk_positions = _risk_manager_positions_from_broker(positions_raw)
     # DART disclosure gate (entries only): hard-severity filings for this
     # ticker in the last week block the BUY. Fail-closed -- if the
     # disclosure source can't vouch for the ticker, the entry is refused,
@@ -1061,7 +1091,7 @@ async def execute_trade(
         limit_price=Decimal(str(limit_price)) if limit_price else None,
     )
 
-    result = ctx.broker.place_order(order)
+    result = broker.place_order(order)
 
     ctx.update_last_trade_time()
 

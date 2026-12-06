@@ -75,6 +75,24 @@ class EntryRefusedPayload(TypedDict):
     reason: str
 
 
+class EntryReadFailedPayload(TypedDict):
+    """``entry_read_failed``: a broker read before ordering failed; no order was sent.
+
+    Raised by ``execute_trade`` as ``PreOrderReadError`` (quote, holdings, account or
+    positions read). Unlike ``entry_unknown`` the ticker is not marked entered: a later
+    signal for it may still enter, after its own no-chase and pre-order checks.
+
+    Attributes:
+        ticker: Six-digit KRX code.
+        error: The exception message (names the failed read).
+        signal_id: The entry signal's UUID.
+    """
+
+    ticker: str
+    error: str
+    signal_id: str
+
+
 class EntryUnknownPayload(TypedDict):
     """``entry_unknown``: ``execute_trade`` raised; the order may or may not be live.
 
@@ -300,6 +318,7 @@ LedgerPayload = (
     BaselinePayload
     | EntryDryRunPayload
     | EntryRefusedPayload
+    | EntryReadFailedPayload
     | EntryUnknownPayload
     | EntrySubmittedPayload
     | OrderResolvedPayload
@@ -322,6 +341,7 @@ LEDGER_PAYLOAD_SCHEMAS: dict[str, Any] = {
     "baseline": BaselinePayload,
     "entry_dry_run": EntryDryRunPayload,
     "entry_refused": EntryRefusedPayload,
+    "entry_read_failed": EntryReadFailedPayload,
     "entry_unknown": EntryUnknownPayload,
     "entry_submitted": EntrySubmittedPayload,
     "entry_resolved": OrderResolvedPayload,

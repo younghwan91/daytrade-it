@@ -2,6 +2,7 @@
 
 import datetime as dt
 import json
+import sys
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -264,6 +265,115 @@ async def test_refusal_and_broker_error_do_not_raise(tmp_path: Path) -> None:
     broker.place_error = None
     await trader.enter(_signal())  # same ticker: never retried after an unknown outcome
     assert broker.orders == []
+
+
+class ReadFailsInExecuteTrade(FakeBroker):
+    """`FakeBroker` whose `fail_method` raises when called from inside `execute_trade`
+    (after `ok_calls` successful calls there), so AutoTrader's own reads still succeed."""
+
+    def __init__(self, fail_method: str, ok_calls: int = 0) -> None:
+        super().__init__()
+        self.fail_method: str | None = fail_method
+        self._ok_left = ok_calls
+
+    def _maybe_fail(self, method: str) -> None:
+        if method != self.fail_method or not _called_from("execute_trade"):
+            return
+        if self._ok_left > 0:
+            self._ok_left -= 1
+            return
+        raise ConnectionError(f"{method}: kiwoom read timed out")
+
+    def get_quote(self, ticker: str) -> Quote:
+        self._maybe_fail("get_quote")
+        return super().get_quote(ticker)
+
+    def get_account(self) -> Account:
+        self._maybe_fail("get_account")
+        return super().get_account()
+
+    def get_positions(self) -> list[Position]:
+        self._maybe_fail("get_positions")
+        return super().get_positions()
+
+
+def _called_from(func_name: str) -> bool:
+    frame = sys._getframe(1)
+    while frame is not None:
+        if frame.f_code.co_name == func_name:
+            return True
+        frame = frame.f_back
+    return False
+
+
+async def test_entry_read_failed_scenario(tmp_path: Path) -> None:
+    """Ledger-schema scenario: one pre-order read failure writes `entry_read_failed`."""
+    broker, clock = ReadFailsInExecuteTrade("get_quote"), Clock("10:00")
+    await _trader(tmp_path, broker, clock).enter(_signal())
+    assert broker.orders == []
+    assert _events(tmp_path) == ["baseline", "entry_read_failed"]
+
+
+@pytest.mark.parametrize(
+    ("method", "ok_calls", "read"),
+    [
+        ("get_quote", 0, "quote"),
+        ("get_positions", 0, "holdings"),
+        ("get_account", 0, "account"),
+        ("get_positions", 1, "positions"),
+    ],
+)
+async def test_pre_order_read_failure_is_not_entry_unknown_and_ticker_stays_open(
+    tmp_path: Path, method: str, ok_calls: int, read: str
+) -> None:
+    """#21 (A-11): a failed broker read inside `execute_trade` sent no order. It is
+    recorded as `entry_read_failed` (not `entry_unknown`), the ticker is not marked
+    entered and uses no daily slot, and a later signal for it enters normally."""
+    broker, clock = ReadFailsInExecuteTrade(method, ok_calls), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock, limits=TradingLimits(max_entries_per_day=1))
+    await trader.enter(_signal())
+
+    assert broker.orders == []
+    row = _rows(tmp_path)[-1]
+    assert row["event"] == "entry_read_failed"
+    assert f"Could not read {read} before ordering" in row["error"]
+    assert "entry_unknown" not in _events(tmp_path)
+
+    broker.fail_method = None  # the broker recovers; a later news signal arrives
+    clock.advance(minutes=1)
+    await trader.enter(_signal())
+    assert len(broker.orders) == 1
+    assert _events(tmp_path)[-1] == "entry_submitted"
+
+
+async def test_pre_order_read_failure_survives_a_restart_without_blocking(tmp_path: Path) -> None:
+    """Replaying the ledger on restart does not turn `entry_read_failed` into an entry."""
+    broker, clock = ReadFailsInExecuteTrade("get_quote"), Clock("10:00")
+    await _trader(tmp_path, broker, clock).enter(_signal())
+    broker.fail_method = None
+
+    restarted = _trader(tmp_path, broker, clock)
+    await restarted.enter(_signal())
+    assert len(broker.orders) == 1
+
+
+async def test_failure_after_submission_is_still_entry_unknown(tmp_path: Path) -> None:
+    """The order went out and the response was lost: `entry_unknown`, never retried."""
+
+    class LostResponse(FakeBroker):
+        def place_order(self, order) -> OrderResult:  # noqa: ANN001
+            super().place_order(order)
+            raise ConnectionError("response lost after send")
+
+    broker, clock = LostResponse(), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal())
+    assert len(broker.orders) == 1
+    assert _events(tmp_path)[-1] == "entry_unknown"
+
+    clock.advance(minutes=1)
+    await trader.enter(_signal())
+    assert len(broker.orders) == 1  # same ticker blocked for the day
 
 
 async def test_stale_entry_order_is_cancelled_after_ttl(tmp_path: Path) -> None:

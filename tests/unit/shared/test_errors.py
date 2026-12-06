@@ -19,6 +19,7 @@ from daytrade_it.shared.errors import (
     OpenAIAPIError,
     OrderRejectedError,
     PolygonAPIError,
+    PreOrderReadError,
     RiskLimitExceededError,
     TiingoAPIError,
     ValidationError,
@@ -44,6 +45,7 @@ from daytrade_it.shared.errors.exceptions import DartAPIError, TossNewsAPIError
         (DartAPIError(), "GPTQ-540", (ExternalAPIError,)),
         (OrderRejectedError(), "GPTQ-601", (BrokerError,)),
         (InsufficientMarginError(), "GPTQ-602", (BrokerError,)),
+        (PreOrderReadError(), "GPTQ-608", (BrokerError,)),
     ],
 )
 def test_error_codes_and_hierarchy(

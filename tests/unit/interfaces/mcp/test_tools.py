@@ -683,3 +683,82 @@ async def test_execute_trade_refuses_entry_when_disclosure_data_stale(
         await _buy(broker)
 
     assert broker.place_order_calls == []
+
+
+# -- broker reads before the order (#21, A-11) ----------------------------------------
+
+
+class _FailingReadBroker(_FakeBroker):
+    """`_FakeBroker` whose `method` raises after `ok_calls` successful calls."""
+
+    def __init__(self, method: str, ok_calls: int = 0) -> None:
+        super().__init__(account=_healthy_account())
+        self._method, self._ok_left = method, ok_calls
+
+    def _maybe_fail(self, method: str) -> None:
+        if method != self._method:
+            return
+        if self._ok_left > 0:
+            self._ok_left -= 1
+            return
+        raise ConnectionError(f"{method}: kiwoom read timed out")
+
+    def get_quote(self, ticker: str) -> _FakeQuote:
+        self._maybe_fail("get_quote")
+        return super().get_quote(ticker)
+
+    def get_account(self) -> BrokerAccount:
+        self._maybe_fail("get_account")
+        return super().get_account()
+
+    def get_positions(self) -> list:
+        self._maybe_fail("get_positions")
+        return super().get_positions()
+
+
+@pytest.mark.parametrize(
+    ("method", "ok_calls", "read"),
+    [
+        ("get_quote", 0, "quote"),  # price band
+        ("get_positions", 0, "holdings"),  # duplicate-entry guard
+        ("get_account", 0, "account"),  # risk gate
+        ("get_positions", 1, "positions"),  # risk gate
+    ],
+)
+@pytest.mark.asyncio
+async def test_execute_trade_pre_order_read_failure_raises_pre_order_read_error(
+    method: str, ok_calls: int, read: str
+) -> None:
+    """A failed read before `place_order` is a `PreOrderReadError` (no order sent), not a
+    bare exception that AutoTrader would record as `entry_unknown`."""
+    from daytrade_it.shared.errors import BrokerError, PreOrderReadError  # noqa: PLC0415
+
+    broker = _FailingReadBroker(method, ok_calls)
+
+    with pytest.raises(PreOrderReadError, match="no order sent") as info:
+        await _buy(broker)
+
+    assert broker.place_order_calls == []
+    assert info.value.details["read"] == read
+    assert isinstance(info.value, BrokerError)
+    assert not isinstance(info.value, ValueError)
+    assert isinstance(info.value.__cause__, ConnectionError)
+
+
+@pytest.mark.asyncio
+async def test_execute_trade_place_order_failure_is_not_a_pre_order_read_error() -> None:
+    """A failure in `place_order` itself keeps propagating as-is (order may be live)."""
+    from daytrade_it.shared.errors import PreOrderReadError  # noqa: PLC0415
+
+    class _PlaceFails(_FakeBroker):
+        def place_order(self, order):  # noqa: ANN001, ANN202
+            self.place_order_calls.append(order)
+            raise ConnectionError("response lost after send")
+
+    broker = _PlaceFails(account=_healthy_account())
+
+    with pytest.raises(ConnectionError) as info:
+        await _buy(broker)
+
+    assert not isinstance(info.value, PreOrderReadError)
+    assert len(broker.place_order_calls) == 1

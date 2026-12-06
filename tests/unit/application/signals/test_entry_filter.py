@@ -207,6 +207,58 @@ def test_regular_close_query_error_falls_back_to_the_daily_close(monkeypatch) ->
     assert "statement timeout" in kw["regular_error"]
 
 
+class _FailingDailyDB(_DB):
+    def get_adjusted_daily_bars(self, ticker, *, start, end):  # noqa: ANN001, ANN201
+        from daytrade_it.shared.errors.exceptions import DatabaseError
+
+        raise DatabaseError(message="canceling statement due to statement timeout")
+
+
+class _FailingBothDB(_FailingDailyDB, _FailingRegularDB):
+    pass
+
+
+def test_daily_bar_query_error_uses_the_regular_session_close(monkeypatch) -> None:  # noqa: ANN001
+    """#21 (A-10): a timed-out daily-bar read used to raise out of the filter and drop the
+    already-judged pair for good. The regular-session close still makes the candidate."""
+    from daytrade_it.application.signals import entry_filter
+
+    log = _RecordingLogger()
+    monkeypatch.setattr(entry_filter, "logger", log)
+    signal = generate_no_chase_confirmation(
+        Ticker(value="005930"), _Broker("70000", "70100"), _FailingDailyDB(None, 70000.0), _EXPIRES
+    )
+    assert signal is not None
+    assert signal.metadata["prev_close_source"] == KRX_REGULAR
+    assert signal.metadata["prev_close"] == "70000.0"
+    [(level, _ev, kw)] = [r for r in log.records if "daily bar read failed" in r[1]]
+    assert level == "warning"
+    assert "statement timeout" in kw["daily_error"]
+
+
+def test_daily_bar_query_error_still_refuses_an_extended_stock() -> None:
+    """No-chase is not weakened: +5% over the regular close is still refused."""
+    signal = generate_no_chase_confirmation(
+        Ticker(value="005930"), _Broker("73500", "73500"), _FailingDailyDB(None, 70000.0), _EXPIRES
+    )
+    assert signal is None
+
+
+def test_both_close_queries_failing_gives_no_signal(monkeypatch) -> None:  # noqa: ANN001
+    """No prior close at all: no entry (fail-safe), with both errors logged."""
+    from daytrade_it.application.signals import entry_filter
+
+    log = _RecordingLogger()
+    monkeypatch.setattr(entry_filter, "logger", log)
+    signal = generate_no_chase_confirmation(
+        Ticker(value="005930"), _Broker("70000", "70100"), _FailingBothDB(70000.0), _EXPIRES
+    )
+    assert signal is None
+    [(_lvl, _ev, kw)] = [r for r in log.records if r[1] == "entry_filter: no prior daily close"]
+    assert "statement timeout" in kw["daily_error"]
+    assert "statement timeout" in kw["regular_error"]
+
+
 def test_pre_switch_fallback_is_debug_not_a_warning(monkeypatch) -> None:  # noqa: ANN001
     """Replaying a day before REGULAR_CLOSE_FROM: the daily close was the rule, every pair
     falls back -- one warning per pair would bury real ones."""

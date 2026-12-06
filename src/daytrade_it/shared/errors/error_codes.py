@@ -63,6 +63,7 @@ BROKER_AUTHENTICATION_ERROR = "GPTQ-604"
 ORDER_NOT_FOUND = "GPTQ-605"
 MARKET_CLOSED = "GPTQ-606"
 INVALID_ORDER_QUANTITY = "GPTQ-607"
+PRE_ORDER_READ_FAILED = "GPTQ-608"
 
 
 # Error code descriptions for logging and debugging
@@ -125,6 +126,7 @@ ERROR_DESCRIPTIONS: dict[str, str] = {
     ORDER_NOT_FOUND: "Order not found",
     MARKET_CLOSED: "Market is closed",
     INVALID_ORDER_QUANTITY: "Invalid order quantity",
+    PRE_ORDER_READ_FAILED: "A broker read before ordering failed; no order was sent",
 }
 
 
