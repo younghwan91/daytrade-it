@@ -31,11 +31,14 @@ echo "개장 전 점검(daytrade-it) -- $(date '+%F %T %A') · $(hostname) · $R
 
 # 크론은 빈 환경으로 돈다 -- news_signal_daemon.sh 와 같은 출처에서 키를 읽는다.
 # 이미 설정돼 있으면(손으로 돌릴 때) 덮어쓰지 않는다.
+# 데몬과 같은 로더(scripts/shlib/load_env_keys.sh) -- 따옴표를 벗기고(cut 으로 읽으면 따옴표까지
+# 키에 붙어 키움 인증이 8001 로 실패한다), 값은 찍지 않는다. 예전 `export $(grep ... | xargs)` 는
+# 키가 없으면 인자 없는 export 로 환경 전체를 이 로그에 찍었다(#22). 없으면 1) 이 FAIL 을 낸다.
+. scripts/shlib/load_env_keys.sh
 if [ -z "${GPTQ_KIWOOM_APP_KEY:-}" ] && [ -f ../quant-airflow/.env ]; then
-    # xargs 로 읽는다(데몬과 같은 방식) -- .env 값이 따옴표로 싸여 있어서 cut 으로
-    # 읽으면 따옴표까지 키에 붙어 키움 인증이 8001 로 실패한다.
-    export $(grep -E '^KIWOOM_APP_(KEY|SECRET)=' ../quant-airflow/.env | xargs)
-    export GPTQ_KIWOOM_APP_KEY="$KIWOOM_APP_KEY" GPTQ_KIWOOM_APP_SECRET="$KIWOOM_APP_SECRET"
+    if load_env_keys ../quant-airflow/.env KIWOOM_APP_KEY KIWOOM_APP_SECRET; then
+        export GPTQ_KIWOOM_APP_KEY="$KIWOOM_APP_KEY" GPTQ_KIWOOM_APP_SECRET="$KIWOOM_APP_SECRET"
+    fi
     export GPTQ_KIWOOM_IS_MOCK="${GPTQ_KIWOOM_IS_MOCK:-false}"
 fi
 
