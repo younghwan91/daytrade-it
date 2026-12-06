@@ -78,7 +78,7 @@ uv run gptq trade --paper
 | **리서치** (`scripts/eval/`, `docs/research/`) | 측정 스크립트, 사전 등록(`docs/research/frozen/`), 판정 문서입니다. |
 | **인터페이스** | `gptq` CLI, FastAPI 앱, AI 에이전트용 MCP 서버(`docs/mcp/README.md`)입니다. |
 
-FastAPI·`gptq` CLI·websocket·Redis messaging·ML 모듈은 이전 미국 시스템에서 물려받은 골격이라 라이브 매매 경로에 쓰이지 않습니다. 실제 흐름은 [`ARCHITECTURE.md`](ARCHITECTURE.md)에 정리했습니다.
+FastAPI 앱과 `gptq` CLI 는 이전 미국 시스템에서 물려받은 골격이라 라이브 매매 경로에 쓰이지 않습니다. 실제 흐름은 [`ARCHITECTURE.md`](ARCHITECTURE.md)에 정리했습니다.
 
 시장 공통 로직(호가 단위, 비용 모델, 공시 리스크 게이트, 키움 상수)은 [`krx-quant-core`](https://github.com/younghwan91/krx-quant-core)에 있으며, 이 레포의 `risk_gate.py`, `cost_model.py`, `tick_size.py`는 얇은 재수출(re-export) 래퍼입니다.
 
@@ -95,7 +95,7 @@ FastAPI·`gptq` CLI·websocket·Redis messaging·ML 모듈은 이전 미국 시�
 │   ├── domain/                  엔티티, 값 객체, 서비스 (krx-quant-core 재수출 포함)
 │   ├── application/             signals, news, trading(AutoTrader), replay, research
 │   ├── infrastructure/          brokers(키움·종이·시뮬), external(Anthropic·Toss·kr_quant), persistence
-│   ├── interfaces/              mcp(execute_trade 주문 게이트), api, cli, websocket
+│   ├── interfaces/              mcp(execute_trade 주문 게이트), api, cli
 │   └── shared/                  설정, 로깅, 에러, 킬스위치
 ├── tests/                       unit(src·scripts 구조를 따름), integration, e2e(API 서버 필요)
 ├── deploy/crontab.simnode       운영 크론 정본

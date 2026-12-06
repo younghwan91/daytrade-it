@@ -1,6 +1,7 @@
 # daytrade-it 아키텍처
 
-> 기준 커밋 `a5f240c` (2026-12-06). 경로는 레포 루트 기준, `path:line` 은 이 커밋의 줄 번호다.
+> 구조는 #12·#14(데드 코드 삭제) 반영본 기준이다. `path:line` 은 감사 기준 커밋 `a5f240c` 의 줄 번호라 이후 수정으로
+> 몇 줄 밀렸을 수 있다.
 > 운영 규칙·금지 사항은 [`AGENTS.md`](AGENTS.md), 정적 감사 결과는 [`AUDIT_MASTER.md`](AUDIT_MASTER.md),
 > 연구 결론은 [`docs/research/README.md`](docs/research/README.md).
 
@@ -10,8 +11,9 @@
   `scripts/news_signal_daemon.sh` → `scripts/news_signal_poller.py`(`:72` 에서 `src` 를 `sys.path` 에 넣는다).
 - 실제로 이 경로가 쓰는 코드는 `application/{signals,news,trading}`, `infrastructure/{brokers,external,persistence}`,
   `interfaces/mcp/tools.py::execute_trade`, `shared/{killswitch,config,logging}` 뿐이다.
-- 나머지(FastAPI 라우터, `gptq` CLI, MCP stdio 서버, websocket, Redis messaging, `application/{handlers,ml,bus,container,commands,queries}`,
-  Polygon·Tiingo·OpenAI 클라이언트)는 미국 시스템 `gpt-quant-v2` 에서 물려받은 골격이고 라이브 호출자가 없다.
+- 나머지(FastAPI 라우터, `gptq` CLI, MCP stdio 서버, `PaperBroker`, `dart_client`·`openai_client`·`prompts`,
+  `infrastructure/persistence` 의 `trading_signals` 밖 테이블)는 미국 시스템 `gpt-quant-v2` 에서 물려받은 골격이고
+  라이브 호출자가 없다. websocket·Redis messaging·ML·CQRS 골격과 Polygon·Tiingo 클라이언트는 #14 에서 지웠다.
   예외: `application/handlers/backtest.py` 는 MCP `backtest` 도구와 18:30 nightly 가 쓴다.
 - 데몬은 지금 `--execute --paper` 로 돈다(`scripts/news_signal_daemon.sh:101`). 종이 모드는 gptquant DB 에 쓰지 않는다
   (`scripts/news_signal_poller.py:490-493`).
@@ -63,24 +65,19 @@
 |---|---|---|
 | `domain/entities` | Pydantic 엔티티 `NewsArticle`, `TradingSignal`, `Trade`, `Position`, `Stock` | 예 |
 | `domain/value_objects` | `Ticker`, `Price`, `Percentage`, `Confidence`, `Sentiment`, `Volume` | 예 |
-| `domain/events` | 도메인 이벤트 | 아니오(골격 버스만) |
-| `domain/services` | `SignalGenerator`, `RiskManager`, `TradingStrategy`, `krx_session`; core 재수출 `risk_gate`·`cost_model`·`tick_size` | 예 |
+| `domain/services` | `SignalGenerator`, `RiskManager`, `krx_session`; core 재수출 `risk_gate`·`cost_model`·`tick_size` | 예 |
 | `application/signals` | `entry_filter`(no-chase, 전일 정규장 종가), `news_entry`(라이브·리플레이 공용 후보 생성) | 예 |
 | `application/news` | `mention_prefilter`(env 로 켬) | 예 |
 | `application/trading` | `auto_trader`(`AutoTrader`, `TradingLimits`, `rank_batch`, 청산 규칙, JSONL 장부) | 예 |
 | `application/replay` | `day_replay`(SimBroker 위에서 라이브 루프를 시간 이동 재생), `events`, `prev_close` | 연구 |
 | `application/research` | `forward_gate`(G1–G7 순수 함수) | 15:50 크론 |
-| `application/handlers` | `backtest`(core `run_replay`); 레거시 `news_analysis`·`signal_generation`·`trade_execution` | backtest 만 |
-| `application/ml` | XGBoost·MLflow·Optuna | 아니오 |
-| `application/{bus,container,middleware,base,commands,queries}` | CQRS·DI 골격 | 아니오 |
+| `application/handlers` | `backtest`(core `run_replay`) | MCP `backtest`·nightly |
 | `infrastructure/brokers` | `BrokerInterface`+DTO(`base.py`), `KiwoomBroker`, `CorePaperBroker`, `SimBroker`(리플레이), `PaperBroker`(레거시), `factory` | 예 |
-| `infrastructure/external` | `anthropic_client`, `toss_news_client`, `quant_airflow_db_client`, `dart_disclosure_db`(재수출); 레거시 `news_poller`·`dart_client`·`openai_client`·`polygon_client`·`tiingo_client`·`prompts` | 앞 4개 |
+| `infrastructure/external` | `anthropic_client`, `toss_news_client`, `quant_airflow_db_client`, `dart_disclosure_db`(재수출); 레거시 `dart_client`·`openai_client`·`prompts` | 앞 4개 |
 | `infrastructure/persistence` | SQLAlchemy async 모델(5 테이블), 저장소, `UnitOfWork`, `DatabaseManager` | `trading_signals` 만 |
-| `infrastructure/messaging` | Redis 캐시·pub/sub·신호 큐 | 아니오 |
 | `interfaces/mcp` | `tools.py`(도구 12개, `execute_trade` 가 라이브 주문 게이트), `mcp_server.py`(JSON-RPC stdio) | `execute_trade` 만 |
 | `interfaces/api` | FastAPI 앱·라우터(본문 TODO) | 아니오 |
 | `interfaces/cli` | Typer `gptq`(자리표시 명령) | 아니오 |
-| `interfaces/websocket` | `/ws`, Redis 이벤트 브리지(마운트 안 됨) | 아니오 |
 | `shared` | `config`(pydantic-settings), `errors`, `logging`(structlog), `killswitch`, `runtime_host`(core 재수출) | 예 |
 
 ### 2.1 계층 의존 (import 기준)
@@ -164,7 +161,7 @@ scripts/eval/replay_parity.main (require_backtest_host: simnode 전용)
 | 종류 | 위치 | 상태 |
 |---|---|---|
 | `gptq` CLI | `interfaces/cli/main.py` (`pyproject.toml [project.scripts]`) | `analyze`·`signals`·`backtest`·`trade`·`portfolio`·`status`·`version`. 모두 문자열만 출력하는 자리표시 |
-| FastAPI | `interfaces/api/main.py:373` | `GET /health`, `/api/v1/{signals,trades,portfolio,news}` 마운트(본문 TODO). `routers/models.py`, websocket `/ws` 는 마운트 안 됨 |
+| FastAPI | `interfaces/api/main.py:373` | `GET /health`, `/api/v1/{signals,trades,portfolio,news}` 마운트(본문 TODO) |
 | MCP | `interfaces/mcp/tools.py`, `mcp_server.py` | 도구 12개: `analyze_ticker`, `get_news`(NotImplemented), `get_price_history`(NotImplemented), `get_signals`, `execute_trade`, `close_position`, `get_portfolio`, `get_trade_history`, `backtest`, `get_system_status`, `train_model`, `list_models`. 라이브는 `execute_trade` 를 프로세스 안에서만 쓴다 |
 | 프런트엔드 | `frontend/` (Vite, `/api` → `:8000` 프록시) | `/api/signals` 등을 부르지만 백엔드는 `/api/v1/...` 라 맞지 않는다 |
 
@@ -179,7 +176,7 @@ scripts/eval/replay_parity.main (require_backtest_host: simnode 전용)
 | Toss 기사 본문 | `toss_news_client.fetch_article_detail` | 없음 | httpx 15초, 실패 시 None |
 | 키움 REST | `brokers/kiwoom_broker.py` → `kiwoom_client.KiwoomAPI` | `KIWOOM_APP_KEY`/`KIWOOM_APP_SECRET`(poller), `GPTQ_KIWOOM_*`(settings), `GPTQ_KIWOOM_IS_MOCK` | kiwoom-client 내부. 토큰 revoke 금지 |
 | DART 게이트 | `dart_disclosure_db.py` → `krx_quant_core.risk.dart_db` (sqlite `../scalp-it/data/dart.db`) | — | 파일 없음·오래됨이면 진입 거부(fail-closed) |
-| OpenDART·OpenAI·Polygon·Tiingo | `dart_client.py`, `openai_client.py`, `polygon_client.py`, `tiingo_client.py` | `GPTQ_KRX_NEWS_DART_API_KEY`, `GPTQ_OPENAI_API_KEY` 등 | 레거시, 라이브 미사용 |
+| OpenDART·OpenAI | `dart_client.py`, `openai_client.py` | `GPTQ_KRX_NEWS_DART_API_KEY`, `GPTQ_OPENAI_API_KEY` 등 | 레거시, 라이브 미사용 |
 
 ### 5.2 데이터베이스
 
@@ -187,7 +184,7 @@ scripts/eval/replay_parity.main (require_backtest_host: simnode 전용)
 |---|---|---|---|
 | kr_quant (quant-airflow TimescaleDB, simnode 프라이머리) | `KR_QUANT_DB` 또는 `GPTQ_QUANT_AIRFLOW_DB_*` → `QuantAirflowDBClient`(psycopg2, connect 5초, statement_timeout 선택) | `daily_bars_adjusted`, `minute_bars`, `stocks`, `supply_demand`, `sector_index`, `earnings`, `earnings_disclosures`, `consensus`, `news_judgments`; 스크립트는 `news_articles`, `news_article_tickers` | 이 레포는 쓰지 않는다 |
 | gptquant (앱 DB) | `GPTQ_DATABASE_URL`(asyncpg) → `DatabaseManager`/`UnitOfWork`; `alembic/env.py:33` | poller 중복 확인 `trading_signals`, preopen | poller 가 실매매·dry-run 일 때만 `trading_signals` 에 쓴다. `news_articles`·`trades`·`positions`·`price_bars` 는 라이브가 쓰지 않는다 |
-| TimescaleDB + Redis (docker) | `docker/docker-compose.yml` | FastAPI lifespan, messaging·websocket 골격 | 운영 미사용 |
+| TimescaleDB + Redis (docker) | `docker/docker-compose.yml` | FastAPI lifespan(`interfaces/api/main.py` 의 Redis 연결) | 운영 미사용 |
 | `dart.db` (sqlite) | `tools._DART_DB_PATH = ../scalp-it/data/dart.db` | `execute_trade`, `AutoTrader`, preopen, 리플레이 | scalp-it 08:40 크론 |
 
 데이터 함정(애프터마켓이 섞인 일봉, `minute_bars.ts` 는 시간대 없는 KST, `trade_value` 백만원 단위 등)은 [`AGENTS.md`](AGENTS.md) "데이터 함정" 절을 본다.
@@ -247,13 +244,14 @@ pydantic-settings(`shared/config/settings.py`, 루트 `Settings` 가 `.env` 를 
 |---|---|---|
 | `krx-quant-core` | `==0.7.0` | 비용·호가·리스크 게이트·세션 경계·킬스위치·호스트 가드·`InstanceLock`·종이 체결·`run_replay`·`kqc nightly` |
 | `kiwoom-client` | `>=0.4.0` | `kiwoom_broker.py`, `brokers/factory.py`, poller, preopen |
-| `krx-news-client` | `>=0.4.0` | `toss_news_client.py`, `dart_client.py`, `news_poller.py` |
+| `krx-news-client` | `>=0.4.0` | `toss_news_client.py`, `dart_client.py` |
 | `httpx` | | Anthropic 판정, Toss 본문, 레거시 클라이언트 |
 | `psycopg2-binary` | | `quant_airflow_db_client`, 평가 스크립트 |
 | `sqlalchemy[asyncio]`, `asyncpg`, `alembic` | | `infrastructure/persistence`, poller |
 | `time-machine` | | `application/replay/day_replay.py` |
 | `pydantic`, `pydantic-settings`, `structlog` | | 엔티티, 설정, 로깅 |
-| `fastapi`, `uvicorn`, `websockets`, `typer`, `redis`, `xgboost`, `scikit-learn`, `mlflow`, `optuna`, `polygon-api-client`, `aiohttp`, `tenacity`, `orjson` | | 골격·레거시 (라이브 경로 아님) |
+| `scipy`, `pyarrow`, `pandas`, `numpy` | | 평가·연구 스크립트 (`eval_news_prompts.py` 의 spearmanr, `build_hourly_dataset.py` 의 parquet) |
+| `fastapi`, `uvicorn`, `typer`, `redis`, `tenacity` | | 골격·레거시 (라이브 경로 아님). import 가 없던 `xgboost`·`scikit-learn`·`mlflow`·`optuna`·`polygon-api-client`·`aiohttp`·`orjson`·`websockets`·`hypothesis`·`testcontainers` 는 #14 에서 뺐다 |
 
 ## 7. 문서와 코드가 어긋난 곳
 
@@ -264,4 +262,4 @@ pydantic-settings(`shared/config/settings.py`, 루트 `Settings` 가 `.env` 를 
 - CLAUDE.md 는 뉴스 원천을 "토스·DART" 라 하지만 라이브 poller 는 Toss 만 폴링한다. DART 는 `dart.db` 진입 게이트로만 들어온다.
 - `application/research/forward_gate.py:31` 의 `ROUND_TRIP_TOLL_BP = 36.7` 은 리터럴이다(사전등록된 게이트 상수라 의도일 수 있다).
 - `.env.example` 은 미국 시스템 시절 값(OpenAI·Alpaca·Eastern Time)이 남아 있고, `GPTQ_MAX_DAILY_LOSS` 등 6개는 `TRADING_` 접두사가 빠져 설정에 반영되지 않는다. `ANTHROPIC_API_KEY`·`KR_QUANT_DB`·`KIWOOM_APP_KEY`·`DAYTRADE_NEWS_*` 는 없다.
-- 킬스위치 경로 `data/live_STOP` 은 작업 디렉터리 기준(`tools.py:866`)이고 락 경로는 레포 루트 기준이다. 데몬·크론이 루트로 `cd` 하므로 지금은 안전하다.
+- `tools._KILL_SWITCH_PATH` 기본값은 여전히 작업 디렉터리 기준(`data/live_STOP`)이다. poller 는 실행 시 레포 루트 기준 절대경로로 덮어쓰지만(#12, A-01), MCP 서버를 다른 디렉터리에서 띄우면 기본값이 쓰인다.

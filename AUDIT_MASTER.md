@@ -23,6 +23,15 @@
 데몬에는 A-03·A-04 가 직접 걸린다(전진 게이트 입력 오염). A-16~A-19 는 파일별 심층 리뷰(`docs/code_reviews/`) 중 발견했다. 심층 리뷰의 Medium 70건·Low 348건은
 각 파일 문서의 "심층 리뷰" 표에 있다(색인 `docs/code_reviews/README.md`).
 
+### 처리 현황
+
+| PR | 처리한 항목 |
+|---|---|
+| #12 `fix/audit-critical-high` | A-01, A-02(+A-08), A-03, A-04, A-16, A-17, A-18 |
+| #14 `refactor/type-hints-and-docstrings` | A-19·B-11(데드 코드 삭제. FastAPI·`gptq` CLI 는 남김), B-06(`external/__init__` 즉시 import 제거), B-12(`tenacity`·`redis`·`python-dotenv` 외 전부 삭제, `scipy`·`pyarrow` 선언) |
+
+나머지 Medium·Low 는 아래 본문과 5절 로드맵 그대로 열려 있다. 본문의 `path:line`·diff 는 기준 커밋 기준이다.
+
 신뢰도: **확인** = 코드 경로를 끝까지 읽어 확인, **추정** = 경로는 확인했으나 트리거 조건이 운영 환경에 달림.
 
 ---
