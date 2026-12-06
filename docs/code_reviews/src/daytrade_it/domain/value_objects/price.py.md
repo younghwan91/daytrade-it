@@ -37,4 +37,4 @@
 `tests/unit/domain/test_value_objects.py:73-89`(`TestPrice`). NaN·통화 불일치 비교 미검증.
 
 ## 관련
-- [base.py](base.py.md), [../services/trading_strategy.py](../services/trading_strategy.py.md)
+- [base.py](base.py.md), `domain/services/trading_strategy.py` (#14 에서 삭제)

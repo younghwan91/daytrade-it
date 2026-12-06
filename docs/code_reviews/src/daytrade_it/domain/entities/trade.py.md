@@ -43,5 +43,5 @@
 `tests/unit/domain/test_entities.py:132-156`(생성, `fill`). `close` 손익(BUY/SELL), `cancel`, 상태 전이 위반 미검증.
 
 ## 관련
-- [signal.py](signal.py.md), [base.py](base.py.md), [../events/trading_events.py](../events/trading_events.py.md)
-- [../../../../../../src/daytrade_it/application/handlers/trade_execution.py](../../../../../../src/daytrade_it/application/handlers/trade_execution.py)
+- [signal.py](signal.py.md), [base.py](base.py.md), `domain/events/trading_events.py` (#14 에서 삭제)
+- `application/handlers/trade_execution.py` (#14 에서 삭제)

@@ -39,4 +39,4 @@ Python 은 하위 모듈 import 전에 패키지 `__init__` 를 실행하므로,
 패키지 루트를 직접 검증하는 테스트는 없다. `tests/unit/domain/test_*.py` 가 하위 모듈 import 로 간접 실행한다.
 
 ## 관련
-- [risk_gate.py](risk_gate.py.md), [risk_manager.py](risk_manager.py.md), [signal_generator.py](signal_generator.py.md), [tick_size.py](tick_size.py.md), [trading_strategy.py](trading_strategy.py.md)
+- [risk_gate.py](risk_gate.py.md), [risk_manager.py](risk_manager.py.md), [signal_generator.py](signal_generator.py.md), [tick_size.py](tick_size.py.md), `trading_strategy.py` (#14 에서 삭제)

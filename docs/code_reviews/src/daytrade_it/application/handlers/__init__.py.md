@@ -40,5 +40,5 @@
 `__getattr__`·`_BROKEN_NAMES` 를 직접 검사하는 테스트는 없다. `tests/unit/application/handlers/test_backtest_handler.py` 가 패키지를 import 하므로 패키지 초기화가 예외 없이 끝나는 것만 간접 확인된다. 깨진 이름 접근 시 `ImportError` 연결 시나리오가 비어 있다.
 
 ## 관련
-- [`backtest.py`](backtest.py.md), [`news_analysis.py`](news_analysis.py.md), [`signal_generation.py`](signal_generation.py.md), [`trade_execution.py`](trade_execution.py.md)
+- [`backtest.py`](backtest.py.md), `news_analysis.py` (#14 에서 삭제), `signal_generation.py` (#14 에서 삭제), `trade_execution.py` (#14 에서 삭제)
 - `src/daytrade_it/domain/events/trading_events.py`, `src/daytrade_it/domain/value_objects/__init__.py`

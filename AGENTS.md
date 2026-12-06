@@ -12,8 +12,8 @@
   `application/trading/auto_trader.AutoTrader.enter` → `interfaces/mcp/tools.execute_trade`(킬스위치·밴드·DART 게이트·
   `RiskManager`) → `KiwoomBroker` 또는 `CorePaperBroker`. 장부는 `data/auto_trader[_paper]/<date>.jsonl`.
 - 라이브가 쓰는 코드: `application/{signals,news,trading,replay,research}`, `infrastructure/{brokers,external,persistence}`,
-  `tools.execute_trade`, `shared`. FastAPI·`gptq` CLI·websocket·messaging·`application/{handlers,ml,bus,container}`·
-  Polygon/Tiingo/OpenAI 는 미국 시스템 유래 골격이다(`application/handlers/backtest.py` 만 nightly·MCP 가 쓴다).
+  `tools.execute_trade`, `shared`. FastAPI·`gptq` CLI·`PaperBroker`·`dart_client`·`openai_client`
+  는 미국 시스템 유래 골격이다. `application/handlers/backtest.py` 는 nightly·MCP `backtest` 가 쓴다.
 - DART 는 라이브에서 폴링하지 않는다. scalp-it 의 `../scalp-it/data/dart.db` 를 진입 게이트로만 읽는다.
 - 알려진 결함·개선 목록은 `AUDIT_MASTER.md`. 계층 위반(application → interfaces 전역)은 설계 변경 없이 손대지 않는다.
 

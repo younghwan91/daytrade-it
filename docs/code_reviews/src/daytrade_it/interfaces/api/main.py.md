@@ -48,6 +48,6 @@ FastAPI 앱 팩토리(`create_app`)와 수명 주기(`lifespan`: async SQLAlchem
 
 ## 관련
 - [`middleware.py`](middleware.py.md), [`dependencies.py`](dependencies.py.md), [`schemas.py`](schemas.py.md), [`__init__.py`](__init__.py.md)
-- [`routers/signals.py`](routers/signals.py.md), [`routers/trades.py`](routers/trades.py.md), [`routers/portfolio.py`](routers/portfolio.py.md), [`routers/news.py`](routers/news.py.md), [`routers/models.py`](routers/models.py.md)
+- [`routers/signals.py`](routers/signals.py.md), [`routers/trades.py`](routers/trades.py.md), [`routers/portfolio.py`](routers/portfolio.py.md), [`routers/news.py`](routers/news.py.md), `routers/models.py` (#14 에서 삭제)
 - `../../../../../../src/daytrade_it/shared/errors/exceptions.py` — 예외 계층
 - `../../../../../../Dockerfile`
