@@ -8,7 +8,7 @@ async SQLAlchemy 엔진·세션 팩토리를 감싼 `DatabaseManager` 와, 전�
 ## 공개 API
 | 이름 | 종류 | 시그니처(요약) | 설명 |
 |---|---|---|---|
-| `DEFAULT_DATABASE_URL` | 상수 | `"postgresql+asyncpg://postgres:postgres@localhost:5432/gpt_quant"` | 기본 DSN(`:16`) |
+| `DEFAULT_DATABASE_URL` | 상수 | `"postgresql+asyncpg://postgres:postgres@localhost:5432/gpt_quant"` | 기본 DSN(`:16`) | <!-- pragma: allowlist secret -->
 | `DatabaseManager` | class | `__init__(database_url=DEFAULT, echo=False, pool_size=5, max_overflow=10)` | `pool_pre_ping=True`, `expire_on_commit=False`, `autoflush=False`(`:19-50`) |
 | `DatabaseManager.engine`, `.session_factory` | property | — | `:52-60` |
 | `DatabaseManager.get_session` | async CM | `() -> AsyncSession` | 예외 시 rollback, 항상 close, commit 은 하지 않음(`:62-80`) |
