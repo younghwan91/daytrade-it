@@ -22,6 +22,8 @@ REPO = Path(__file__).resolve().parents[3]
 DAEMON = REPO / "scripts" / "news_signal_daemon.sh"
 PREOPEN = REPO / "scripts" / "preopen_check.sh"
 LIB = REPO / "scripts" / "shlib" / "load_env_keys.sh"
+NIGHTLY = REPO / "scripts" / "run_nightly.sh"
+CRONTAB = REPO / "deploy" / "crontab.simnode"
 BASH = shutil.which("bash")
 
 #: Exported into the child's environment: a bare `export` would print it.
@@ -160,11 +162,14 @@ class TestLoadEnvKeys:
 
 
 def test_no_shell_script_exports_a_command_substitution() -> None:
-    """Guard: `export $(...)` with an empty result prints the whole environment."""
+    """Guard: `export $(...)` with an empty result prints the whole environment.
+
+    Covers the cron file too: its 18:30 nightly line used the same pattern.
+    """
     pattern = re.compile(r"\bexport\s+\$\(")
     offenders = [
         f"{path.relative_to(REPO)}:{n}"
-        for path in sorted((REPO / "scripts").rglob("*.sh"))
+        for path in [*sorted((REPO / "scripts").rglob("*.sh")), CRONTAB]
         for n, line in enumerate(path.read_text().splitlines(), 1)
         if not line.lstrip().startswith("#") and pattern.search(line)
     ]
@@ -172,5 +177,56 @@ def test_no_shell_script_exports_a_command_substitution() -> None:
 
 
 def test_daemon_and_preopen_use_the_loader() -> None:
-    for script in (DAEMON, PREOPEN):
+    for script in (DAEMON, PREOPEN, NIGHTLY):
         assert ". scripts/shlib/load_env_keys.sh" in script.read_text()
+
+
+def test_nightly_cron_line_runs_the_wrapper() -> None:
+    nightly = [line for line in CRONTAB.read_text().splitlines() if "kqc nightly" in line]
+    runs = [line for line in CRONTAB.read_text().splitlines() if "run_nightly.sh" in line]
+    assert not [line for line in nightly if not line.lstrip().startswith("#")]
+    assert [line for line in runs if not line.lstrip().startswith("#")]
+
+
+@needs_bash
+class TestExportEnvFile:
+    def test_exports_every_key_without_printing_values(self, tmp_path: Path) -> None:
+        env_file = tmp_path / "airflow.env"
+        env_file.write_text(
+            "# comment\n"
+            "\n"
+            f'KR_QUANT_DB="{SENTINEL}-dsn"\n'  # pragma: allowlist secret
+            f"export KIWOOM_APP_KEY='{KIWOOM_KEY}'\r\n"  # pragma: allowlist secret
+            f"PLAIN={ANTHROPIC_KEY}   \n"
+            "not a kv line\n"
+            "LAST=no-trailing-newline"
+        )
+        proc = _run_lib(
+            tmp_path,
+            f'export_env_file "{env_file}"\n'
+            'printf "%s|%s|%s|%s\\n" "${#KR_QUANT_DB}" "${#KIWOOM_APP_KEY}" "${#PLAIN}" "$LAST"\n'
+            'bash -c \'[ "$KIWOOM_APP_KEY" = "$0" ] && echo child-ok\' '
+            f'"{KIWOOM_KEY}"',
+        )
+        assert proc.returncode == 0, proc.stderr
+        lengths, child = proc.stdout.splitlines()
+        assert lengths == (
+            f"{len(SENTINEL) + 4}|{len(KIWOOM_KEY)}|{len(ANTHROPIC_KEY)}|no-trailing-newline"
+        )
+        assert child == "child-ok"
+        assert proc.stderr == ""
+
+    @pytest.mark.parametrize("content", [None, "", "# only a comment\n"])
+    def test_missing_or_empty_file_fails_without_printing_env(
+        self, tmp_path: Path, content: str | None
+    ) -> None:
+        env_file = tmp_path / "airflow.env"
+        if content is not None:
+            env_file.write_text(content)
+        proc = _run_lib(
+            tmp_path,
+            f'if export_env_file "{env_file}"; then echo loaded; else echo rc=$?; fi',
+        )
+        assert proc.stdout == "rc=1\n"
+        assert SENTINEL not in proc.stdout + proc.stderr
+        assert not _KV_LINE.search(proc.stdout + proc.stderr)

@@ -5,8 +5,8 @@
 # daytrade-it 야간 시뮬레이션 (2026-09-16 추가) — 실주문 없음. krx-quant-core `kqc nightly` 가
 # research/nightly.toml 의 job 을 각자 timeout 으로 돌린다(지금은 mcp-backtest-smoke 하나:
 # 최근 20거래일 × 5종목 백테스트, core run_replay 경로 확인). job 로그는 ~/.kqc/nightly/<날짜>/.
-# DB DSN(KR_QUANT_DB)은 scalp-it 배치와 같은 출처 ../quant-airflow/.env 에서 읽는다.
-30 18 * * 1-5 cd /home/young/git/daytrade-it && mkdir -p data && export $(grep -v "^#" ../quant-airflow/.env | xargs) && /home/young/.local/bin/uv run kqc nightly . >> data/nightly.log 2>&1
+# DB DSN(KR_QUANT_DB)은 scalp-it 배치와 같은 출처 ../quant-airflow/.env 에서 읽는다(scripts/run_nightly.sh, 값을 찍지 않는 로더).
+30 18 * * 1-5 cd /home/young/git/daytrade-it && mkdir -p data && /bin/bash scripts/run_nightly.sh >> data/nightly.log 2>&1
 
 # ===== 장중 라이브 — 2026-10-07 trader(N100) 처분으로 이 호스트로 옮겼다 (옛 deploy/crontab.trader 그대로) =====
 # daytrade-it 뉴스 매매 데몬 (2026-09-13 추가). 09-14~16 은 실주문 1주였고, 2026-09-17 부터
