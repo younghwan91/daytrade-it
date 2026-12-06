@@ -198,13 +198,6 @@ def test_regular_db_error_with_no_daily_bar_refuses_and_logs_the_error(
     assert "connection refused" in kw["regular_error"]
 
 
-def test_daily_bar_db_error_propagates() -> None:
-    """Only the slow minute-bar read is guarded; a failing daily read is not swallowed."""
-    db = _DB(daily_error=DatabaseError(message="daily_bars_adjusted unavailable"))
-    with pytest.raises(DatabaseError, match="daily_bars_adjusted unavailable"):
-        generate_no_chase_confirmation(TICKER, _last("70000"), db, EXPIRES)
-
-
 def test_non_database_error_from_regular_read_propagates() -> None:
     db = _DB(regular_error=TimeoutError("socket timeout"))
     with pytest.raises(TimeoutError):

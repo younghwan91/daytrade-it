@@ -877,7 +877,7 @@ def _kill_switch_active() -> bool:
     return stop_file_active(_KILL_SWITCH_PATH)
 
 
-def _pre_order_read(what: str, read: Callable[[], T]) -> T:
+def _pre_order_read[R](what: str, read: Callable[[], R]) -> R:
     """Run one broker read that ``execute_trade`` needs before ``place_order``.
 
     Fail-closed: any error refuses the order. It is re-raised as ``PreOrderReadError``
