@@ -16,9 +16,6 @@ from daytrade_it.domain.value_objects import (
 )
 
 
-# --- Ticker -----------------------------------------------------------------
-
-
 @pytest.mark.parametrize("value", ["00593A", "005 30", " 005930", "A05930"])
 def test_ticker_rejects_non_digit_codes(value: str) -> None:
     with pytest.raises(ValidationError):

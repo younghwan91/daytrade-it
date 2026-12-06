@@ -19,9 +19,9 @@ def _bar(hh: int, mm: int, close: object = 100.0, *, code: str = "005930", day: 
 
 
 def test_boundary_constants() -> None:
-    assert REGULAR_OPEN == dt.time(9, 0)
-    assert REGULAR_END == dt.time(15, 33)
-    assert AFTERMARKET_FROM == dt.date(2026, 9, 14)
+    assert dt.time(9, 0) == REGULAR_OPEN
+    assert dt.time(15, 33) == REGULAR_END
+    assert dt.date(2026, 9, 14) == AFTERMARKET_FROM
 
 
 def test_empty_rows_give_empty_mapping() -> None:
