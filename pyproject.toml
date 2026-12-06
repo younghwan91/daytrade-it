@@ -153,11 +153,16 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = "-v --cov=src/daytrade_it --cov-report=term-missing"
+# --strict-markers: 등록 안 된 마크(오타)는 조용히 무시되지 않고 실패한다. 지금 쓰는 마크는
+# asyncio(pytest-asyncio 등록)·parametrize·skipif(내장)뿐이다.
+# --strict-config: 알 수 없는 ini 키(플러그인 누락·오타)도 실패한다.
+addopts = "-v --strict-markers --strict-config --cov=src/daytrade_it --cov-report=term-missing"
 
 [tool.coverage.run]
 source = ["src/daytrade_it"]
 branch = true
+# coverage.xml 의 경로를 레포 기준 상대 경로로 — CI(Codecov)와 로컬이 같은 경로를 쓴다.
+relative_files = true
 
 [tool.coverage.report]
 exclude_lines = [
