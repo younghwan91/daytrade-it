@@ -651,7 +651,9 @@ async def process_article(
     if detail is not None:
         day_dir = DETAIL_ARCHIVE_DIR / dt.datetime.now(KST).date().isoformat()
         day_dir.mkdir(parents=True, exist_ok=True)
-        (day_dir / f"{article.id}.json").write_text(json.dumps(detail, ensure_ascii=False), encoding="utf-8")
+        (day_dir / f"{article.id}.json").write_text(
+            json.dumps(detail, ensure_ascii=False), encoding="utf-8"
+        )
         full_body_text = extract_full_body(detail) or None
 
     for ticker, stock in known:

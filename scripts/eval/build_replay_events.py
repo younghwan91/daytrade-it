@@ -138,7 +138,9 @@ def prior_close_day(db: QuantAirflowDBClient, day: dt.date) -> dt.date:
 async def judge(pairs: list[dict], stocks: dict) -> dict[str, dict]:
     cache: dict[str, dict] = {}
     if CACHE.exists():
-        cache = {json.loads(line)["key"]: json.loads(line)["v2"] for line in CACHE.open(encoding="utf-8")}
+        cache = {
+            json.loads(line)["key"]: json.loads(line)["v2"] for line in CACHE.open(encoding="utf-8")
+        }
     CACHE.parent.mkdir(parents=True, exist_ok=True)
     async with AnthropicClient() as claude:
         for p in pairs:

@@ -250,7 +250,10 @@ def main(argv: list[str] | None = None) -> int:
     c: dict[str, int] = defaultdict(int)
     started = time.time()
 
-    with open(bars_path, "a", encoding="utf-8") as bars_fh, open(done_path, "a", encoding="utf-8") as done_fh:
+    with (
+        open(bars_path, "a", encoding="utf-8") as bars_fh,
+        open(done_path, "a", encoding="utf-8") as done_fh,
+    ):
 
         def work(item: tuple[str, str]) -> None:
             code, market = item

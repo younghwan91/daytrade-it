@@ -169,7 +169,9 @@ def write_report(rep: dict, out: Path, label: str = "") -> str:
     ]
     md = "\n".join(lines)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "latest.json").write_text(json.dumps(rep, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
+    (out / "latest.json").write_text(
+        json.dumps(rep, indent=1, ensure_ascii=False, default=str), encoding="utf-8"
+    )
     (out / "latest.md").write_text(md + "\n", encoding="utf-8")
     (out / f"{dt.date.today().isoformat()}.md").write_text(md + "\n", encoding="utf-8")
     return md
