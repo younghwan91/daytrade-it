@@ -24,7 +24,15 @@ class ValueObject(BaseModel):
         return hash(tuple(sorted(self.model_dump().items())))
 
     def __eq__(self, other: Any) -> bool:
-        """Compare value objects by their values."""
+        """Compare value objects by their values.
+
+        Args:
+            other: Object to compare against.
+
+        Returns:
+            True if ``other`` is the same class with equal field values;
+            ``NotImplemented`` for other types.
+        """
         if not isinstance(other, self.__class__):
             return NotImplemented
         return self.model_dump() == other.model_dump()

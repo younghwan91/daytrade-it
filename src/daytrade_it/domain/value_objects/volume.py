@@ -19,19 +19,46 @@ class Volume(ValueObject):
     @field_validator("value")
     @classmethod
     def validate_volume(cls, v: int) -> int:
-        """Validate volume is non-negative."""
+        """Validate volume is non-negative.
+
+        Args:
+            v: Candidate share count.
+
+        Returns:
+            The value unchanged.
+
+        Raises:
+            ValueError: If ``v`` is negative.
+        """
         if v < 0:
             raise ValueError("Volume cannot be negative")
         return v
 
     def __add__(self, other: Self) -> "Volume":
-        """Add two volumes together."""
+        """Add two volumes together.
+
+        Args:
+            other: Volume to add.
+
+        Returns:
+            A new ``Volume`` holding the sum; ``NotImplemented`` for non-``Volume``.
+        """
         if not isinstance(other, Volume):
             return NotImplemented
         return Volume(value=self.value + other.value)
 
     def __sub__(self, other: Self) -> "Volume":
-        """Subtract another volume from this volume."""
+        """Subtract another volume from this volume.
+
+        Args:
+            other: Volume to subtract.
+
+        Returns:
+            A new ``Volume`` holding the difference; ``NotImplemented`` for non-``Volume``.
+
+        Raises:
+            ValueError: If the result would be negative.
+        """
         if not isinstance(other, Volume):
             return NotImplemented
         result = self.value - other.value
@@ -48,7 +75,14 @@ class Volume(ValueObject):
         return hash(self.value)
 
     def __eq__(self, other: Any) -> bool:
-        """Compare volumes by value."""
+        """Compare volumes by value.
+
+        Args:
+            other: A ``Volume`` or a plain int.
+
+        Returns:
+            True if the values match; ``NotImplemented`` for other types.
+        """
         if isinstance(other, Volume):
             return self.value == other.value
         if isinstance(other, int):
@@ -56,25 +90,53 @@ class Volume(ValueObject):
         return NotImplemented
 
     def __lt__(self, other: Self) -> bool:
-        """Compare volumes for less than."""
+        """Compare volumes for less than.
+
+        Args:
+            other: Volume to compare against.
+
+        Returns:
+            True if this value is lower; ``NotImplemented`` for non-``Volume``.
+        """
         if not isinstance(other, Volume):
             return NotImplemented
         return self.value < other.value
 
     def __le__(self, other: Self) -> bool:
-        """Compare volumes for less than or equal."""
+        """Compare volumes for less than or equal.
+
+        Args:
+            other: Volume to compare against.
+
+        Returns:
+            True if this value is lower or equal; ``NotImplemented`` for non-``Volume``.
+        """
         if not isinstance(other, Volume):
             return NotImplemented
         return self.value <= other.value
 
     def __gt__(self, other: Self) -> bool:
-        """Compare volumes for greater than."""
+        """Compare volumes for greater than.
+
+        Args:
+            other: Volume to compare against.
+
+        Returns:
+            True if this value is higher; ``NotImplemented`` for non-``Volume``.
+        """
         if not isinstance(other, Volume):
             return NotImplemented
         return self.value > other.value
 
     def __ge__(self, other: Self) -> bool:
-        """Compare volumes for greater than or equal."""
+        """Compare volumes for greater than or equal.
+
+        Args:
+            other: Volume to compare against.
+
+        Returns:
+            True if this value is higher or equal; ``NotImplemented`` for non-``Volume``.
+        """
         if not isinstance(other, Volume):
             return NotImplemented
         return self.value >= other.value

@@ -44,9 +44,11 @@ class NewsArticle(Entity):
     disclosure_type: str | None = Field(default=None, max_length=200)
 
     def __str__(self) -> str:
+        """Return a short label with the first 50 characters of the title."""
         return f"NewsArticle({self.title[:50]}...)"
 
     def __repr__(self) -> str:
+        """Return a detailed representation with id, truncated title, source and tickers."""
         return (
             f"NewsArticle(id={self.id!r}, title={self.title[:30]!r}..., "
             f"source={self.source!r}, tickers={self.tickers!r})"
@@ -68,21 +70,40 @@ class NewsArticle(Entity):
         return len(self.tickers)
 
     def mentions_ticker(self, ticker: Ticker) -> bool:
-        """Check if the article mentions a specific ticker."""
+        """Check if the article mentions a specific ticker.
+
+        Args:
+            ticker: Ticker to look for.
+
+        Returns:
+            True if ``ticker`` is in ``tickers``.
+        """
         return ticker in self.tickers
 
     def add_ticker(self, ticker: Ticker) -> None:
-        """Add a ticker to the article if not already present."""
+        """Add a ticker to the article if not already present.
+
+        Args:
+            ticker: Ticker to append.
+        """
         if ticker not in self.tickers:
             self.tickers.append(ticker)
             self.touch()
 
     def set_sentiment(self, sentiment: Sentiment) -> None:
-        """Set the sentiment analysis result."""
+        """Set the sentiment analysis result.
+
+        Args:
+            sentiment: Sentiment to store.
+        """
         self.sentiment = sentiment
         self.touch()
 
     def set_analysis_result(self, result: dict[str, Any]) -> None:
-        """Set the analysis result dictionary."""
+        """Set the analysis result dictionary.
+
+        Args:
+            result: Analysis payload to store (replaces any previous one).
+        """
         self.analysis_result = result
         self.touch()

@@ -52,7 +52,15 @@ class Trade(Entity):
 
     @model_validator(mode="after")
     def validate_trade_state(self) -> "Trade":
-        """Validate trade state consistency."""
+        """Validate trade state consistency.
+
+        Returns:
+            This trade unchanged.
+
+        Raises:
+            ValueError: If a FILLED trade has no entry price, an exit price is set
+                without an entry price, or pnl is set without an exit price.
+        """
         if self.status == TradeStatus.FILLED and self.entry_price is None:
             raise ValueError("Filled trade must have entry_price")
         if self.exit_price is not None and self.entry_price is None:
@@ -62,9 +70,11 @@ class Trade(Entity):
         return self
 
     def __str__(self) -> str:
+        """Return a short label with direction, quantity, code and status."""
         return f"Trade({self.direction} {self.quantity} {self.ticker.value} @ {self.status})"
 
     def __repr__(self) -> str:
+        """Return a detailed representation with id, ticker, direction, quantity and status."""
         return (
             f"Trade(id={self.id!r}, ticker={self.ticker!r}, "
             f"direction={self.direction!r}, quantity={self.quantity!r}, "
@@ -109,7 +119,12 @@ class Trade(Entity):
         return (self.pnl / notional) * 100
 
     def fill(self, price: Decimal, filled_at: datetime | None = None) -> None:
-        """Mark trade as filled at given price."""
+        """Mark trade as filled at given price.
+
+        Args:
+            price: Fill price, stored as ``entry_price``.
+            filled_at: Fill time; defaults to the current UTC time.
+        """
         from datetime import UTC
 
         self.entry_price = price
@@ -120,7 +135,19 @@ class Trade(Entity):
     def close(
         self, exit_price: Decimal, fees: Decimal = Decimal("0"), closed_at: datetime | None = None
     ) -> None:
-        """Close the trade and calculate PnL."""
+        """Close the trade and calculate PnL.
+
+        PnL is ``(exit - entry) * quantity`` (sign flipped for SELL) minus the
+        accumulated fees.
+
+        Args:
+            exit_price: Exit price per share.
+            fees: Fees to add to the trade's accumulated ``fees``.
+            closed_at: Close time; defaults to the current UTC time.
+
+        Raises:
+            ValueError: If the trade has no ``entry_price``.
+        """
         from datetime import UTC
 
         if self.entry_price is None:
@@ -139,7 +166,11 @@ class Trade(Entity):
         self.bump_version()
 
     def cancel(self) -> None:
-        """Cancel the trade."""
+        """Cancel the trade.
+
+        Raises:
+            ValueError: If the trade is not PENDING.
+        """
         if self.status != TradeStatus.PENDING:
             raise ValueError("Can only cancel pending trades")
         self.status = TradeStatus.CANCELLED

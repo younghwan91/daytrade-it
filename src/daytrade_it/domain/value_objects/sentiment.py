@@ -32,7 +32,17 @@ class Sentiment(ValueObject):
     @field_validator("score")
     @classmethod
     def validate_score(cls, v: float) -> float:
-        """Validate score is in range [-1.0, 1.0]."""
+        """Validate score is in range [-1.0, 1.0].
+
+        Args:
+            v: Candidate score.
+
+        Returns:
+            The value unchanged.
+
+        Raises:
+            ValueError: If ``v`` is outside [-1.0, 1.0].
+        """
         if not -1.0 <= v <= 1.0:
             raise ValueError("Score must be between -1.0 and 1.0")
         return v
@@ -40,7 +50,17 @@ class Sentiment(ValueObject):
     @field_validator("label", mode="before")
     @classmethod
     def coerce_label(cls, v: Any) -> SentimentLabel:
-        """Coerce label to SentimentLabel enum."""
+        """Coerce label to SentimentLabel enum.
+
+        Args:
+            v: Raw label; a ``SentimentLabel`` or a case-insensitive string.
+
+        Returns:
+            The matching ``SentimentLabel``.
+
+        Raises:
+            ValueError: If ``v`` is an unknown string or not a string at all.
+        """
         if isinstance(v, SentimentLabel):
             return v
         if isinstance(v, str):
@@ -54,14 +74,32 @@ class Sentiment(ValueObject):
     @field_validator("confidence")
     @classmethod
     def validate_confidence(cls, v: float) -> float:
-        """Validate confidence is in range [0.0, 1.0]."""
+        """Validate confidence is in range [0.0, 1.0].
+
+        Args:
+            v: Candidate confidence.
+
+        Returns:
+            The value unchanged.
+
+        Raises:
+            ValueError: If ``v`` is outside [0.0, 1.0].
+        """
         if not 0.0 <= v <= 1.0:
             raise ValueError("Confidence must be between 0.0 and 1.0")
         return v
 
     @model_validator(mode="after")
     def validate_score_label_consistency(self) -> Self:
-        """Validate that score and label are consistent."""
+        """Validate that score and label are consistent.
+
+        Returns:
+            This instance unchanged.
+
+        Raises:
+            ValueError: If a BULLISH label has a negative score or a BEARISH
+                label has a positive score.
+        """
         # Allow some flexibility for edge cases
         if self.label == SentimentLabel.BULLISH and self.score < 0:
             raise ValueError("Bullish sentiment cannot have negative score")
@@ -76,6 +114,12 @@ class Sentiment(ValueObject):
         Args:
             score: Bullish score (0.0 to 1.0), defaults to 0.8
             confidence: Confidence level (0.0 to 1.0), defaults to 0.9
+
+        Returns:
+            A ``Sentiment`` labelled BULLISH.
+
+        Raises:
+            ValueError: If ``score`` is negative.
         """
         if score < 0:
             raise ValueError("Bullish score must be non-negative")
@@ -88,6 +132,12 @@ class Sentiment(ValueObject):
         Args:
             score: Bearish score (-1.0 to 0.0), defaults to -0.8
             confidence: Confidence level (0.0 to 1.0), defaults to 0.9
+
+        Returns:
+            A ``Sentiment`` labelled BEARISH.
+
+        Raises:
+            ValueError: If ``score`` is positive.
         """
         if score > 0:
             raise ValueError("Bearish score must be non-positive")
@@ -100,6 +150,9 @@ class Sentiment(ValueObject):
         Args:
             score: Neutral score (typically near 0), defaults to 0.0
             confidence: Confidence level (0.0 to 1.0), defaults to 0.9
+
+        Returns:
+            A ``Sentiment`` labelled NEUTRAL.
         """
         return cls(score=score, label=SentimentLabel.NEUTRAL, confidence=confidence)
 
@@ -127,7 +180,15 @@ class Sentiment(ValueObject):
         return hash((self.score, self.label, self.confidence))
 
     def __eq__(self, other: Any) -> bool:
-        """Compare sentiments by all fields."""
+        """Compare sentiments by all fields.
+
+        Args:
+            other: Object to compare against.
+
+        Returns:
+            True if score, label and confidence all match; ``NotImplemented``
+            for non-``Sentiment``.
+        """
         if isinstance(other, Sentiment):
             return (
                 self.score == other.score

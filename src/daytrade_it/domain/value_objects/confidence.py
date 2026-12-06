@@ -19,7 +19,17 @@ class Confidence(ValueObject):
     @field_validator("value")
     @classmethod
     def validate_confidence(cls, v: float) -> float:
-        """Validate confidence is in range [0.0, 1.0]."""
+        """Validate confidence is in range [0.0, 1.0].
+
+        Args:
+            v: Candidate confidence value.
+
+        Returns:
+            The value unchanged.
+
+        Raises:
+            ValueError: If ``v`` is outside [0.0, 1.0].
+        """
         if not 0.0 <= v <= 1.0:
             raise ValueError("Confidence must be between 0.0 and 1.0")
         return v
@@ -53,7 +63,14 @@ class Confidence(ValueObject):
         return hash(self.value)
 
     def __eq__(self, other: Any) -> bool:
-        """Compare confidences by value."""
+        """Compare confidences by value.
+
+        Args:
+            other: A ``Confidence`` or a float.
+
+        Returns:
+            True if the values match; ``NotImplemented`` for other types.
+        """
         if isinstance(other, Confidence):
             return self.value == other.value
         if isinstance(other, float):
@@ -61,25 +78,53 @@ class Confidence(ValueObject):
         return NotImplemented
 
     def __lt__(self, other: Self) -> bool:
-        """Compare confidences for less than."""
+        """Compare confidences for less than.
+
+        Args:
+            other: Confidence to compare against.
+
+        Returns:
+            True if this value is lower; ``NotImplemented`` for non-``Confidence``.
+        """
         if not isinstance(other, Confidence):
             return NotImplemented
         return self.value < other.value
 
     def __le__(self, other: Self) -> bool:
-        """Compare confidences for less than or equal."""
+        """Compare confidences for less than or equal.
+
+        Args:
+            other: Confidence to compare against.
+
+        Returns:
+            True if this value is lower or equal; ``NotImplemented`` for non-``Confidence``.
+        """
         if not isinstance(other, Confidence):
             return NotImplemented
         return self.value <= other.value
 
     def __gt__(self, other: Self) -> bool:
-        """Compare confidences for greater than."""
+        """Compare confidences for greater than.
+
+        Args:
+            other: Confidence to compare against.
+
+        Returns:
+            True if this value is higher; ``NotImplemented`` for non-``Confidence``.
+        """
         if not isinstance(other, Confidence):
             return NotImplemented
         return self.value > other.value
 
     def __ge__(self, other: Self) -> bool:
-        """Compare confidences for greater than or equal."""
+        """Compare confidences for greater than or equal.
+
+        Args:
+            other: Confidence to compare against.
+
+        Returns:
+            True if this value is higher or equal; ``NotImplemented`` for non-``Confidence``.
+        """
         if not isinstance(other, Confidence):
             return NotImplemented
         return self.value >= other.value

@@ -57,15 +57,24 @@ class TradingSignal(Entity):
 
     @model_validator(mode="after")
     def validate_expiration(self) -> "TradingSignal":
-        """Ensure expires_at is in the future when set."""
+        """Ensure expires_at is in the future when set.
+
+        Returns:
+            This signal unchanged.
+
+        Raises:
+            ValueError: If ``expires_at`` is not after ``created_at``.
+        """
         if self.expires_at is not None and self.expires_at <= self.created_at:
             raise ValueError("expires_at must be after created_at")
         return self
 
     def __str__(self) -> str:
+        """Return a short label with direction, code and confidence."""
         return f"Signal({self.direction} {self.ticker.value} @ {self.confidence})"
 
     def __repr__(self) -> str:
+        """Return a detailed representation with id, ticker, direction, confidence and source."""
         return (
             f"TradingSignal(id={self.id!r}, ticker={self.ticker!r}, "
             f"direction={self.direction!r}, confidence={self.confidence!r}, "
@@ -95,7 +104,11 @@ class TradingSignal(Entity):
         return self.confidence.value >= Decimal("0.7")
 
     def has_risk_metrics(self) -> bool:
-        """Check if signal has risk metrics calculated."""
+        """Check if signal has risk metrics calculated.
+
+        Returns:
+            True if predicted return, predicted drawdown and risk/reward are all set.
+        """
         return (
             self.predicted_return is not None
             and self.predicted_drawdown is not None

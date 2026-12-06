@@ -39,7 +39,7 @@ def tick_size_for(price: Decimal, market: Exchange) -> Decimal:
         The minimum tick size (KRW) applicable at that price.
 
     Raises:
-        ValueError: If price is not positive.
+        ValueError: If price is not positive, or if `market` is not an `Exchange`.
     """
     if not isinstance(market, Exchange):
         raise ValueError(f"Unrecognized market: {market!r}")
@@ -57,6 +57,9 @@ def round_to_tick(price: Decimal, market: Exchange) -> Decimal:
 
     Returns:
         `price` rounded down to the nearest multiple of its tick size.
+
+    Raises:
+        ValueError: If `market` is not an `Exchange`.
     """
     if not isinstance(market, Exchange):
         raise ValueError(f"Unrecognized market: {market!r}")

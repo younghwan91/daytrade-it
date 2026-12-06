@@ -35,9 +35,11 @@ class Stock(Entity):
     market_cap: Decimal | None = Field(default=None, ge=0)
 
     def __str__(self) -> str:
+        """Return a short ``Stock(<code>:<exchange>)`` label."""
         return f"Stock({self.ticker.value}:{self.exchange})"
 
     def __repr__(self) -> str:
+        """Return a detailed representation with ticker, name, exchange and sector."""
         return (
             f"Stock(ticker={self.ticker!r}, name={self.name!r}, "
             f"exchange={self.exchange!r}, sector={self.sector!r})"
