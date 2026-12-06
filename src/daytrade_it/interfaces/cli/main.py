@@ -1,7 +1,9 @@
 """
 GPT Quant v2 CLI
 
-Command-line interface for the trading system.
+Command-line interface for the trading system. Each command docstring has a form
+feed (``\\f``) before ``Args:``: Click cuts ``--help`` text there, so the
+Google-style sections stay out of the terminal help.
 """
 
 import typer
@@ -28,6 +30,7 @@ def analyze(
 
     Placeholder: only echoes the chosen options.
 
+    \f
     Args:
         ticker: Ticker to analyze; echoed upper-cased.
         include_news: Whether news analysis is enabled.
@@ -53,6 +56,7 @@ def signals(
 
     Placeholder: echoes the filters and reports no active signals.
 
+    \f
     Args:
         min_confidence: Minimum confidence threshold.
         ticker: Optional ticker filter; echoed upper-cased.
@@ -77,6 +81,7 @@ def backtest(
 
     Placeholder: checks the backtest host guard, then echoes the parameters.
 
+    \f
     Args:
         strategy: Strategy name to backtest.
         start: Start date (YYYY-MM-DD).
@@ -109,6 +114,7 @@ def trade(
 
     Placeholder: echoes the mode only; no orders are placed.
 
+    \f
     Args:
         paper: Paper trading when True, live when False.
         dry_run: Whether to simulate without executing.
