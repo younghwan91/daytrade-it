@@ -38,6 +38,7 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Literal, TypedDict
 
 from daytrade_it.domain.entities.signal import SignalDirection, SignalSource, TradingSignal
 from daytrade_it.domain.value_objects import Confidence, Ticker
@@ -76,6 +77,32 @@ REGULAR_CLOSE_FROM = dt.date(2026, 10, 13)
 #: `PrevClose.source` values (signal metadata / logs).
 KRX_REGULAR = "krx_regular"
 DAILY_FALLBACK = "daily_fallback"
+
+
+class NoChaseMetadata(TypedDict):
+    """`TradingSignal.metadata` of the no-chase confirmation (all values are strings).
+
+    `news_entry.build_entry_candidate` copies `pre_entry_move` and the `prev_close*`
+    basis onto the composite signal; the poller logs them and the forward gate and
+    replay parity read them back.
+
+    Attributes:
+        source_type: Always ``no_chase_entry_filter``.
+        prev_close: Prior close the move is measured against (KRW).
+        prev_close_date: Session date of that close (ISO).
+        prev_close_source: ``KRX_REGULAR`` or ``DAILY_FALLBACK``.
+        current_price: Last price, else the quote mid (KRW).
+        pre_entry_move: ``(current_price - prev_close) / prev_close``.
+        max_pre_entry_move: ``MAX_PRE_ENTRY_MOVE`` at the time.
+    """
+
+    source_type: Literal["no_chase_entry_filter"]
+    prev_close: str
+    prev_close_date: str
+    prev_close_source: str
+    current_price: str
+    pre_entry_move: str
+    max_pre_entry_move: str
 
 
 @dataclass(frozen=True)
@@ -198,13 +225,13 @@ def generate_no_chase_confirmation(
         confidence=Confidence(value=_FILTER_CONFIDENCE),
         source=SignalSource.TECHNICAL,
         expires_at=expires_at,
-        metadata={
-            "source_type": "no_chase_entry_filter",
-            "prev_close": str(prev_close),
-            "prev_close_date": str(prev.date),
-            "prev_close_source": prev.source,
-            "current_price": str(current_price),
-            "pre_entry_move": str(move),
-            "max_pre_entry_move": str(MAX_PRE_ENTRY_MOVE),
-        },
+        metadata=NoChaseMetadata(
+            source_type="no_chase_entry_filter",
+            prev_close=str(prev_close),
+            prev_close_date=str(prev.date),
+            prev_close_source=prev.source,
+            current_price=str(current_price),
+            pre_entry_move=str(move),
+            max_pre_entry_move=str(MAX_PRE_ENTRY_MOVE),
+        ),
     )

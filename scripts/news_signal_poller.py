@@ -75,6 +75,11 @@ from kiwoom_client import KiwoomAPI
 from krx_quant_core.execution.oms import AlreadyRunning, InstanceLock
 from sqlalchemy import select
 
+from daytrade_it.application.news.judgment_schema import (
+    JudgedRow,
+    JudgmentRecord,
+    PrefilterSkippedRow,
+)
 from daytrade_it.application.news.mention_prefilter import skip_reason
 from daytrade_it.application.signals.entry_filter import REGULAR_CLOSE_FROM
 from daytrade_it.application.signals.news_entry import build_entry_candidate
@@ -301,12 +306,13 @@ class JudgmentLog:
         """
         return key in self._keys
 
-    def append(self, key: str, record: dict) -> None:
+    def append(self, key: str, record: JudgmentRecord) -> None:
         """Append one judgment row and mark its key seen.
 
         Args:
             key: Pair key `<article id>|<ticker>`.
-            record: Row fields (serialised with ``default=str``).
+            record: Row fields after ``key`` (``judgment_schema``; serialised with
+                ``default=str``).
         """
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self._path.open("a") as f:
@@ -388,23 +394,21 @@ async def process_pair(
         # 운영이 실제로 판정한 풀을 그대로 보게.
         judgments.append(
             pair_key,
-            {
-                "article_id": str(article.id),
-                "ticker": ticker.value,
-                "name": stock.name,
-                "title": article.title,
-                "category": article.category,
-                "published_at": article.published_at.isoformat(),
-                "judged_at": dt.datetime.now(KST).isoformat(),
-                "full_body_chars": 0,
-                "prefilter_skipped": True,
-                "prefilter_reason": reason,
-                "prefilter_tag": (
-                    reason.split(":", 1)[1] if reason.startswith("roundup:") else None
-                ),
-                "v2": None,
-                "v4_shadow": None,
-            },
+            PrefilterSkippedRow(
+                article_id=str(article.id),
+                ticker=ticker.value,
+                name=stock.name,
+                title=article.title,
+                category=article.category,
+                published_at=article.published_at.isoformat(),
+                judged_at=dt.datetime.now(KST).isoformat(),
+                full_body_chars=0,
+                prefilter_skipped=True,
+                prefilter_reason=reason,
+                prefilter_tag=reason.split(":", 1)[1] if reason.startswith("roundup:") else None,
+                v2=None,
+                v4_shadow=None,
+            ),
         )
         return
 
@@ -501,18 +505,18 @@ async def process_pair(
 
     judgments.append(
         pair_key,
-        {
-            "article_id": str(article.id),
-            "ticker": ticker.value,
-            "name": stock.name,
-            "title": article.title,
-            "category": article.category,
-            "published_at": article.published_at.isoformat(),
-            "judged_at": dt.datetime.now(KST).isoformat(),
-            "full_body_chars": len(full_body_text or ""),
-            "v2": {**asdict(features), "score": features.score()},
-            "v4_shadow": {**asdict(shadow), "score": shadow.score()} if shadow else None,
-        },
+        JudgedRow(
+            article_id=str(article.id),
+            ticker=ticker.value,
+            name=stock.name,
+            title=article.title,
+            category=article.category,
+            published_at=article.published_at.isoformat(),
+            judged_at=dt.datetime.now(KST).isoformat(),
+            full_body_chars=len(full_body_text or ""),
+            v2={**asdict(features), "score": features.score()},
+            v4_shadow={**asdict(shadow), "score": shadow.score()} if shadow else None,
+        ),
     )
     # 장전 판정 종목은 매수 여부와 상관없이 수집기에 핀한다 (2026-10-05).
     # 매수 판정만 핀하면 호가·체결 표본이 판정 결과에 조건부가 돼, "도착 시점
