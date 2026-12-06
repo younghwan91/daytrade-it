@@ -20,10 +20,17 @@ but hands it this broker instead of the live `KiwoomBroker`:
   fills plus sell fills (costs are not deducted -- the paper fill model
   doesn't, and AutoTrader only uses cash to size a 1-share cap).
 
-Mapping to `BrokerInterface`: `order_id` is the core `ord_no` ("P000001").
-The core broker has no partial fills, so a status is SUBMITTED (resting,
-nothing filled), FILLED (all filled) or CANCELLED. An unknown order id raises
-`BrokerError`, like `KiwoomBroker` does for an order it can't find. Only
+Mapping to `BrokerInterface`: `order_id` is `"<run id>-<core ord_no>"`, e.g.
+"3f9a1c2e-P000001". The core broker numbers orders from P000001 again in every
+process, so after a daemon crash-restart the ledger restored from disk would
+hold ids that new orders reuse (A-04): AutoTrader's fill poll would pin one
+ticker's fill on another and the forward gate, which pairs ledger rows by
+order id, would score the wrong trade. The run id (random, fixed per
+instance) keeps ids unique across restarts; an id from an earlier process is
+unknown here. The core broker has no partial fills, so a status is SUBMITTED
+(resting, nothing filled), FILLED (all filled) or CANCELLED. An unknown order
+id raises `BrokerError` from `get_order_status` (like `KiwoomBroker` does for
+an order it can't find) and makes `cancel_order` return False. Only
 LIMIT orders are accepted (MARKET is refused, same as live execute_trade).
 Limit prices are rounded to a valid tick exactly like `KiwoomBroker`
 (`round_to_tick(price, KOSPI)`, rounded down) before they reach the paper book.
@@ -35,6 +42,7 @@ import datetime as dt
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
+from uuid import uuid4
 
 from krx_quant_core.execution.events import Fill
 from krx_quant_core.execution.orders import OrderIntent
@@ -69,6 +77,8 @@ class _Tracked:
     order: Order
     intent: OrderIntent
     submitted_at: dt.datetime
+    #: The core broker's own number ("P000001"); only it is passed back to the core.
+    ord_no: str
     fill: Fill | None = None
     cancelled: bool = False
 
@@ -83,12 +93,20 @@ class CorePaperBroker(BrokerInterface):
         cash: Decimal = DEFAULT_PAPER_CASH,
         paper: PaperBroker | None = None,
         clock: Callable[[], dt.datetime] = now_kst,
+        run_id: str | None = None,
     ) -> None:
         self._data = data_broker
         self._paper = paper or PaperBroker(fill_basis="through", latency_sec=0.0)
         self._cash = Decimal(cash)
         self._clock = clock
+        #: Prefix of every order id this instance hands out (A-04). Random, not
+        #: from `clock`: two processes started in the same second must differ.
+        self._run_id = run_id or uuid4().hex[:8]
+        #: Keyed by the prefixed order id AutoTrader sees.
         self._orders: dict[str, _Tracked] = {}
+
+    def _order_id(self, ord_no: str) -> str:
+        return f"{self._run_id}-{ord_no}"
 
     # -- connection: the data broker's ----------------------------------------
 
@@ -159,9 +177,12 @@ class CorePaperBroker(BrokerInterface):
                 symbol=order.ticker,
             )
         now = self._clock()
-        self._orders[result.ord_no] = _Tracked(order=order, intent=intent, submitted_at=now)
+        order_id = self._order_id(result.ord_no)
+        self._orders[order_id] = _Tracked(
+            order=order, intent=intent, submitted_at=now, ord_no=result.ord_no
+        )
         return OrderResult(
-            order_id=result.ord_no,
+            order_id=order_id,
             client_order_id=order.client_order_id,
             ticker=order.ticker,
             quantity=order.quantity,
@@ -177,7 +198,7 @@ class CorePaperBroker(BrokerInterface):
         tracked = self._orders.get(order_id)
         if tracked is None or tracked.fill is not None or tracked.cancelled:
             return False
-        result = self._paper.cancel(order_id, tracked.intent)
+        result = self._paper.cancel(tracked.ord_no, tracked.intent)
         if result.return_code != 0:
             return False
         tracked.cancelled = True
@@ -222,6 +243,6 @@ class CorePaperBroker(BrokerInterface):
     def _record_fill(self, fill: Fill) -> None:
         notional = Decimal(fill.price) * fill.qty
         self._cash += -notional if fill.side == "buy" else notional
-        tracked = self._orders.get(fill.ord_no)
+        tracked = self._orders.get(self._order_id(fill.ord_no))
         if tracked is not None:
             tracked.fill = fill

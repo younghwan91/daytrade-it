@@ -168,6 +168,40 @@ def test_unknown_order_status_raises_like_kiwoom(broker: CorePaperBroker) -> Non
         broker.get_order_status("P999999")
 
 
+def test_order_ids_never_collide_across_processes(data: _FakeData) -> None:
+    """A-04: the core broker numbers from P000001 in every process. After a
+    crash-restart the new process's first order must not reuse an id the
+    restored ledger still holds, and an old id must be unknown, not mis-read."""
+    data.quotes["005930"] = _quote(70_000, 70_100, 70_000)
+    before = CorePaperBroker(data, clock=_Clock())  # type: ignore[arg-type]
+    after = CorePaperBroker(data, clock=_Clock())  # type: ignore[arg-type]
+    old = before.place_order(_limit(OrderSide.BUY, 69_000)).order_id
+    new = after.place_order(_limit(OrderSide.BUY, 69_000)).order_id
+
+    assert old != new
+    assert old.endswith("-P000001") and new.endswith("-P000001")
+    assert after.get_order_status(new).status == OrderStatusEnum.SUBMITTED
+    with pytest.raises(BrokerError):
+        after.get_order_status(old)
+    assert after.cancel_order(old) is False
+    assert after.get_order_status(new).status == OrderStatusEnum.SUBMITTED  # untouched
+    with pytest.raises(BrokerError):
+        after.get_order_status("P000001")  # a bare core number is foreign too
+
+
+def test_fill_and_cancel_map_back_to_the_prefixed_id(data: _FakeData) -> None:
+    broker = CorePaperBroker(data, clock=_Clock(), run_id="run1")  # type: ignore[arg-type]
+    data.quotes["005930"] = _quote(70_000, 70_100, 70_000)
+    broker.get_quote("005930")
+    filled = broker.place_order(_limit(OrderSide.BUY, 70_100))
+    resting = broker.place_order(_limit(OrderSide.BUY, 69_000))
+    assert (filled.order_id, resting.order_id) == ("run1-P000001", "run1-P000002")
+    broker.get_quote("005930")
+    assert broker.get_order_status("run1-P000001").status == OrderStatusEnum.FILLED
+    assert broker.cancel_order("run1-P000002") is True
+    assert broker._paper.open_orders() == []
+
+
 def test_minute_bars_and_connection_come_from_the_data_broker(
     data: _FakeData, broker: CorePaperBroker
 ) -> None:

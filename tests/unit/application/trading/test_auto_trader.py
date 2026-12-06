@@ -633,6 +633,160 @@ async def test_add_on_fill_is_recorded(tmp_path: Path) -> None:
     assert "add_on_resolved" in _events(tmp_path)
 
 
+# -- finished tickers: never sell another party's share (A-02 / A-08) -------------
+
+
+def _sells(broker: FakeBroker) -> list:
+    return [o for o in broker.orders if o.side == OrderSide.SELL]
+
+
+async def test_no_second_sell_after_own_exit_fills_and_another_party_buys(
+    tmp_path: Path,
+) -> None:
+    broker, clock = FakeBroker(), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal())
+    broker.fill("0000001", "005930")
+    clock.now = clock.now.replace(hour=15, minute=0)
+    trader.manage()  # exit 0000002
+    broker.fill("0000002", "005930", price="69990")  # the trader's share is sold
+    clock.advance(minutes=1)
+    trader.manage()  # poll: fill + exit_resolved -> 005930 is flat
+    broker.positions["005930"] = 1  # scalp-it / the user buys the same ticker
+    for _ in range(5):
+        clock.advance(minutes=1)
+        trader.manage()
+    assert len(_sells(broker)) == 1
+    assert trader.report_leftovers() == {}
+    assert "overnight_positions" not in _events(tmp_path)
+
+
+async def test_no_second_sell_when_exit_vanishes_before_its_poll(tmp_path: Path) -> None:
+    """Kiwoom: a filled exit just disappears, and the retry can come before the poll."""
+    broker, clock = FakeBroker(), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal())
+    broker.fill("0000001", "005930")
+    clock.now = clock.now.replace(hour=15, minute=0)
+    trader.manage()  # exit 0000002
+    clock.advance(seconds=30)
+    trader.manage()  # first poll of 0000002: still resting
+    broker.fill("0000002", "005930")  # filled: gone from the unfilled list, no price
+    broker.positions["005930"] = 1  # another party buys
+    clock.advance(seconds=30)
+    trader.manage()  # retry due, poll not: the cancel is refused -> no re-sell
+    assert "0000002" in broker.cancelled
+    assert len(_sells(broker)) == 1
+    clock.advance(seconds=30)
+    trader.manage()  # the poll now sees it gone -> exit_resolved, flat
+    assert "exit_resolved" in _events(tmp_path)
+    for _ in range(3):
+        clock.advance(minutes=1)
+        trader.manage()
+    assert len(_sells(broker)) == 1
+
+
+async def test_refused_exit_cancel_sends_no_second_sell(tmp_path: Path) -> None:
+    broker, clock = FakeBroker(), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal())
+    broker.fill("0000001", "005930")
+    clock.now = clock.now.replace(hour=15, minute=0)
+    trader.manage()  # exit 0000002 resting
+    broker.cancel_order = lambda _order_id: False  # type: ignore[method-assign]
+    for _ in range(3):
+        clock.advance(minutes=1)
+        trader.manage()
+    assert len(_sells(broker)) == 1
+    assert "exit_cancelled" not in _events(tmp_path)
+
+    del broker.cancel_order  # the broker accepts cancels again
+    clock.advance(minutes=1)
+    trader.manage()
+    assert len(_sells(broker)) == 2
+    cancelled = [r for r in _rows(tmp_path) if r["event"] == "exit_cancelled"]
+    assert [r["order_id"] for r in cancelled] == ["0000002"]
+    assert "exit_resolved" not in _events(tmp_path)  # our own cancel is not "flat"
+
+
+async def test_cancel_raising_sends_no_second_sell(tmp_path: Path) -> None:
+    broker, clock = FakeBroker(), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal())
+    broker.fill("0000001", "005930")
+    clock.now = clock.now.replace(hour=15, minute=0)
+    trader.manage()
+
+    def boom(_order_id: str) -> bool:
+        raise BrokerError("cancel down", broker_name="fake")
+
+    broker.cancel_order = boom  # type: ignore[method-assign]
+    clock.advance(minutes=1)
+    trader.manage()
+    assert len(_sells(broker)) == 1
+
+
+def _write_ledger(tmp_path: Path, rows: list[dict]) -> None:
+    path = tmp_path / "ledger" / "2026-09-14.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps({"live": True, **r}) + "\n" for r in rows))
+
+
+def _ledger_ts(hhmm: str) -> str:
+    return f"2026-09-14T{hhmm}:00+09:00"
+
+
+async def test_restart_restores_flat_from_exit_resolved_but_not_from_exit_cancelled(
+    tmp_path: Path,
+) -> None:
+    """A: exit resolved (done for the day). B: our cancel of a stale exit, re-sell pending."""
+    ts = _ledger_ts
+    rows: list[dict] = [{"ts": ts("10:00"), "event": "baseline", "positions": {}}]
+    for t, oid in (("000001", "L1"), ("000002", "L2")):
+        rows += [
+            {
+                "ts": ts("10:00"),
+                "event": "entry_submitted",
+                "ticker": t,
+                "order_id": f"{oid}-entry",
+                "limit": "70100",
+                "quantity": 1,
+                "signal_id": "s",
+            },
+            {
+                "ts": ts("10:01"),
+                "event": "entry_resolved",
+                "ticker": t,
+                "order_id": f"{oid}-entry",
+                "reason": "filled",
+            },
+            {
+                "ts": ts("15:00"),
+                "event": "exit_submitted",
+                "ticker": t,
+                "order_id": f"{oid}-exit",
+                "quantity": 1,
+                "limit": "70000",
+                "attempt": 0,
+            },
+        ]
+    rows += [
+        {"ts": ts("15:01"), "event": "exit_resolved", "ticker": "000001", "order_id": "L1-exit"},
+        {"ts": ts("15:01"), "event": "exit_cancelled", "ticker": "000002", "order_id": "L2-exit"},
+    ]
+    _write_ledger(tmp_path, rows)
+
+    broker, clock = FakeBroker(), Clock("15:05")
+    broker.positions = {"000001": 1, "000002": 1}  # 000001: another party's now
+    trader = _trader(tmp_path, broker, clock)
+    trader.manage()
+
+    assert trader._state.flat == {"000001"}
+    assert trader._state.open_exit_orders == {}
+    assert [(o.ticker, o.quantity) for o in _sells(broker)] == [("000002", 1)]
+    assert broker.cancelled == []  # L2-exit was already cancelled: not again
+
+
 def test_rank_batch_orders_by_surprise_then_score() -> None:
     a, b, c = _signal("000001"), _signal("000002"), _signal("000003")
     ranked = rank_batch([(a, 0, 0.9), (b, 1, 0.2), (c, 1, 0.5)])
