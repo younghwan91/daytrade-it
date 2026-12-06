@@ -36,8 +36,13 @@ def _text_response(text: str) -> httpx.Response:
     return httpx.Response(200, json={"content": [{"type": "text", "text": text}]})
 
 
+async def _no_sleep(_seconds: float) -> None:
+    return None
+
+
 async def _client(handler, api_key: str | None = "test-key") -> AnthropicClient:  # noqa: ANN001
-    client = AnthropicClient(api_key=api_key)
+    # Transient-error retries (issue #18) wait through `sleep`; skip the real wait.
+    client = AnthropicClient(api_key=api_key, sleep=_no_sleep)
     await client.close()
     client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     return client
@@ -276,8 +281,8 @@ async def test_response_without_text_block_counts_as_schema_violation() -> None:
     assert len(calls) == 3
 
 
-@pytest.mark.parametrize("status", [400, 429, 500, 529])
-async def test_http_error_status_propagates_without_retry(status: int) -> None:
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 413, 422, 501, 505])
+async def test_non_transient_http_error_status_propagates_without_retry(status: int) -> None:
     calls: list[int] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
