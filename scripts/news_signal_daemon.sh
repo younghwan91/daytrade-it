@@ -26,8 +26,14 @@ if ! flock -n 9; then
   exit 0
 fi
 
-export $(grep -E '^KIWOOM_APP_(KEY|SECRET)=' ../quant-airflow/.env | xargs)
-export $(grep -E '^ANTHROPIC_API_KEY=' ../quant-airflow/.env | xargs)
+# 키는 값을 찍지 않는 로더로 읽는다. 예전 `export $(grep ... | xargs)` 는 키가 없으면 인자 없는
+# `export` 가 되어 키움 키까지 이 로그에 출력했다(#22). 하나라도 없으면 이름만 남기고 끝낸다 --
+# 키 없이 띄우면 poller 가 5초마다 죽고 재시작한다.
+. scripts/shlib/load_env_keys.sh
+if ! load_env_keys ../quant-airflow/.env KIWOOM_APP_KEY KIWOOM_APP_SECRET ANTHROPIC_API_KEY; then
+  echo "=== [$(date '+%F %T')] 필수 키가 ../quant-airflow/.env 에 없다(위 이름) -- 데몬 시작 안 함" >&2
+  exit 1
+fi
 export GPTQ_DATABASE_URL=$(grep '^GPTQ_DATABASE_URL=' .env | cut -d= -f2-)
 # KR_QUANT_DB (postgresql://user:pass@host:port/db) lives in quant-airflow/.env  # pragma: allowlist secret
 # since 2026-09-13, when kr-quant (now swing-it) was removed from this host --

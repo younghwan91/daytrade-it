@@ -28,6 +28,7 @@ subclass/monkeypatch. The live consumer is ``scripts/news_signal_poller.py``.
 from __future__ import annotations
 
 import asyncio
+import math
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid5
 
@@ -62,6 +63,14 @@ _SUMMARY_FALLBACK_CHARS = 500
 
 #: Default cap on the full-body text `extract_full_body` returns (the v4 shadow prompt's body).
 FULL_BODY_MAX_CHARS = 3000
+
+#: A full Toss outage looks like an empty snapshot: ``scrape_news()`` logs and swallows
+#: each feed's failure, so all three feeds failing returns ``[]`` -- indistinguishable
+#: from "no new articles" downstream. A healthy dashboard always holds dozens of
+#: articles, so empty (or failed) polls for this long in a row are logged as ERROR.
+#: The non-strict scrape is kept: ``strict=True`` raises on the first failed feed and
+#: would drop the healthy feeds' articles for that poll.
+TOSS_OUTAGE_ALERT_SECONDS = 30 * 60
 
 
 def _new_seen_cache() -> Deduplicator[KrxNewsArticle]:
@@ -153,6 +162,9 @@ class TossNewsClient:
         )
         self._scraper = scraper or TossScraper()
         self._seen = _new_seen_cache()
+        self._empty_streak = 0
+        #: Consecutive empty polls that make up ``TOSS_OUTAGE_ALERT_SECONDS``.
+        self.outage_alert_polls = max(1, math.ceil(TOSS_OUTAGE_ALERT_SECONDS / self.poll_interval))
 
         logger.info("TossNewsClient initialized", poll_interval=self.poll_interval)
 
@@ -187,6 +199,36 @@ class TossNewsClient:
         """Number of distinct article ids seen so far this session."""
         return len(self._seen)
 
+    @property
+    def empty_poll_streak(self) -> int:
+        """Consecutive polls that fetched no article at all (or raised)."""
+        return self._empty_streak
+
+    def _record_fetch(self, fetched: int) -> None:
+        """Track consecutive empty polls and escalate a long run to an ERROR log.
+
+        The first empty poll is a WARNING; every ``outage_alert_polls``-th consecutive
+        one (``TOSS_OUTAGE_ALERT_SECONDS`` of polling) is an ERROR, so a full-day outage
+        keeps alerting. The first non-empty poll after an alert logs the recovery.
+
+        Args:
+            fetched: Articles in this poll's snapshot (0 when the poll raised).
+        """
+        if fetched > 0:
+            if self._empty_streak >= self.outage_alert_polls:
+                logger.info("Toss news feed recovered", empty_polls=self._empty_streak)
+            self._empty_streak = 0
+            return
+        self._empty_streak += 1
+        if self._empty_streak % self.outage_alert_polls == 0:
+            logger.error(
+                "Toss news: no articles in consecutive polls -- Toss feeds down?",
+                empty_polls=self._empty_streak,
+                minutes=round(self._empty_streak * self.poll_interval / 60),
+            )
+        elif self._empty_streak == 1:
+            logger.warning("Toss news poll fetched no articles", empty_polls=1)
+
     async def poll_once(self) -> list[NewsArticle]:
         """Fetch the current Toss dashboard snapshot and return only new articles.
 
@@ -200,17 +242,20 @@ class TossNewsClient:
                 caught and logged by the library itself (it degrades
                 gracefully per feed type) -- this only fires for failures
                 that escape that internal handling, e.g. an unexpected
-                exception constructing the request.
+                exception constructing the request. Both an empty snapshot and
+                a raise count toward the outage alert (``_record_fetch``).
         """
         try:
             raw_articles = await self._scraper.scrape_news()
         except Exception as exc:  # noqa: BLE001 -- wrap any failure shape uniformly
             logger.warning("Toss news poll failed", error=str(exc))
+            self._record_fetch(0)
             raise TossNewsAPIError(
                 message=f"Toss dashboard news request failed: {exc}",
                 error_code=error_codes.TOSS_NEWS_API_ERROR,
             ) from exc
 
+        self._record_fetch(len(raw_articles))
         new_articles = self._seen.filter_new(raw_articles)
 
         logger.info(

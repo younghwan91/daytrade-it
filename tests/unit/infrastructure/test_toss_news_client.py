@@ -190,6 +190,53 @@ class TestTossNewsClientFailures:
         with pytest.raises(TossNewsAPIError):
             await client.poll_once()
 
+    async def test_outage_alert_after_consecutive_empty_polls(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#17: all feeds failing returns [] (the library swallows per-feed errors), so a
+        run of empty polls -- or raises -- must escalate to ERROR, and reset on recovery."""
+        from daytrade_it.infrastructure.external import toss_news_client as mod
+
+        events: list[tuple[str, str]] = []
+
+        class _Log:
+            def __getattr__(self, level: str) -> object:
+                return lambda event, **_: events.append((level, event))
+
+        monkeypatch.setattr(mod, "logger", _Log())
+        # 30 min / 600 s = 3 empty polls per alert.
+        scraper = FakeTossScraper(
+            responses=[[], RuntimeError("boom"), [], [], [], [], [make_krx_article()]]
+        )
+        client = TossNewsClient(poll_interval=600, scraper=scraper)
+        assert client.outage_alert_polls == 3
+
+        await client.poll_once()
+        with pytest.raises(TossNewsAPIError):
+            await client.poll_once()
+        assert client.empty_poll_streak == 2
+        assert [lvl for lvl, _ in events].count("error") == 0
+
+        await client.poll_once()  # 3rd consecutive empty poll -> ERROR
+        assert client.empty_poll_streak == 3
+        assert [lvl for lvl, _ in events].count("error") == 1
+
+        for _ in range(3):  # a long outage keeps alerting every 30 min
+            await client.poll_once()
+        assert [lvl for lvl, _ in events].count("error") == 2
+
+        assert len(await client.poll_once()) == 1
+        assert client.empty_poll_streak == 0
+        assert ("info", "Toss news feed recovered") in events
+
+    async def test_non_empty_snapshot_without_new_articles_is_not_an_outage(self) -> None:
+        """A quiet dashboard repeats the same snapshot: 0 new but fetched > 0 is healthy."""
+        batch = [make_krx_article(news_id="1")]
+        client = TossNewsClient(poll_interval=600, scraper=FakeTossScraper([batch] * 4))
+        for _ in range(4):
+            await client.poll_once()
+        assert client.empty_poll_streak == 0
+
     async def test_close_closes_underlying_scraper(self) -> None:
         scraper = FakeTossScraper(responses=[])
         client = TossNewsClient(scraper=scraper)

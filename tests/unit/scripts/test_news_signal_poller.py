@@ -361,6 +361,72 @@ async def test_scoring_failure_stop_file_is_live_only_in_live_mode(
     assert paper_stop.exists() is paper
 
 
+async def test_scoring_failure_stop_rearms_after_the_file_is_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#17 / A-12: the auto-stop used `==`, so it armed once per process. After a human
+    deleted paper_STOP while judging still failed, the counter was already past the limit
+    and nothing stopped the run again. Now every failure at or past the limit re-arms it."""
+    from uuid import uuid4
+
+    import news_signal_poller
+
+    from daytrade_it.domain.entities.news import NewsArticle
+    from daytrade_it.domain.value_objects import Ticker
+    from daytrade_it.infrastructure.external.quant_airflow_db_client import StockInfo
+
+    paper_stop = tmp_path / "paper_STOP"
+    monkeypatch.setattr(news_signal_poller, "KILL_SWITCH_PATH", tmp_path / "live_STOP")
+    monkeypatch.setattr(news_signal_poller, "PAPER_KILL_SWITCH_PATH", paper_stop)
+    monkeypatch.setattr(news_signal_poller, "_scoring_failures", 0)
+
+    class _Boom:
+        async def score_article(self, **_: object) -> None:
+            raise RuntimeError("credit balance is too low")
+
+    ticker = Ticker(value="005930")
+    judgments = JudgmentLog(tmp_path / "j", dt.date(2026, 9, 17))
+
+    async def fail_once() -> None:
+        article = NewsArticle(
+            id=uuid4(),
+            title="삼성전자 공급계약",
+            content="본문",
+            source="toss",
+            url="https://example.invalid/1",
+            published_at=dt.datetime.now(dt.UTC),
+            tickers=[ticker],
+        )
+        await news_signal_poller.process_pair(
+            article,
+            ticker,
+            StockInfo(code="005930", name="삼성전자"),
+            claude=_Boom(),
+            broker=object(),
+            db_client=object(),
+            gen=object(),
+            db=object(),
+            expires_at=dt.datetime.now(dt.UTC),
+            trader=None,
+            judgments=judgments,
+            full_body_text=None,
+            paper_seen=set(),
+        )
+
+    for _ in range(news_signal_poller.SCORING_FAILURE_LIMIT):
+        await fail_once()
+    assert paper_stop.exists()
+
+    paper_stop.unlink()  # a human clears the stop; the cause is not fixed
+    await fail_once()
+    assert news_signal_poller._scoring_failures > news_signal_poller.SCORING_FAILURE_LIMIT
+    assert paper_stop.exists()
+    first_body = paper_stop.read_text()
+
+    await fail_once()  # an existing stop file is not rewritten on every failure
+    assert paper_stop.read_text() == first_body
+
+
 async def test_transient_retry_counts_toward_the_failure_stop_once_per_pair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
