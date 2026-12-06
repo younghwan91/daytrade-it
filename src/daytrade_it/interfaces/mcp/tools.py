@@ -1721,7 +1721,9 @@ def get_mcp_tools() -> list[dict]:
         if not callable(obj) or not hasattr(obj, "_mcp_tool"):
             continue
 
-        sig = inspect.signature(obj)
+        # eval_str: this module uses `from __future__ import annotations`, so raw
+        # annotations are strings and the Annotated descriptions would be lost.
+        sig = inspect.signature(obj, eval_str=True)
         params = []
 
         for param_name, param in sig.parameters.items():
