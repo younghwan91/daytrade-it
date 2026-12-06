@@ -117,7 +117,7 @@ _PAYLOADS = {event: TypeAdapter(schema) for event, schema in LEDGER_PAYLOAD_SCHE
 def _ledger_rows(root: Path) -> list[dict[str, Any]]:
     return [
         json.loads(line)
-        for path in sorted(root.rglob("*.jsonl"))
+        for path in sorted((root / "ledger").glob("*.jsonl"))
         for line in path.read_text().splitlines()
     ]
 

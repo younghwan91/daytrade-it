@@ -190,8 +190,8 @@ def test_kiwoom_credentials_are_required_and_secret(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setenv("KIWOOM_APP_KEY", "the-key")
     env = KiwoomEnv()
-    assert env.app_key.get_secret_value() == "the-key"
-    assert env.app_secret.get_secret_value() == "very-secret-value"
+    assert env.app_key.get_secret_value() == "the-key"  # pragma: allowlist secret
+    assert env.app_secret.get_secret_value() == "very-secret-value"  # pragma: allowlist secret
     assert "the-key" not in repr(env)
 
 
@@ -211,7 +211,8 @@ def test_gptq_database_url_is_required(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValidationError, match="GPTQ_DATABASE_URL"):
         GptqDatabaseEnv()
     monkeypatch.setenv("GPTQ_DATABASE_URL", "postgresql://x/y")  # pragma: allowlist secret
-    assert GptqDatabaseEnv().database_url.get_secret_value() == "postgresql://x/y"
+    url = GptqDatabaseEnv().database_url.get_secret_value()
+    assert url == "postgresql://x/y"  # pragma: allowlist secret
 
 
 def test_migration_database_url_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -228,7 +229,7 @@ def test_anthropic_key_unset_empty_and_set(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("ANTHROPIC_API_KEY", "")
     assert secret_value(AnthropicEnv().api_key) == ""
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
-    assert secret_value(AnthropicEnv().api_key) == "sk-test"
+    assert secret_value(AnthropicEnv().api_key) == "sk-test"  # pragma: allowlist secret
 
 
 @pytest.mark.parametrize(
@@ -246,7 +247,8 @@ def test_openai_key_matches_the_old_or_chain(
 
 
 def test_dotenv_files_are_never_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / ".env").write_text("ANTHROPIC_API_KEY=from-dotenv\nDAYTRADE_NEWS_V4_SHADOW=1\n")
+    lines = ["ANTHROPIC_API_KEY=dotenv", "DAYTRADE_NEWS_V4_SHADOW=1"]  # pragma: allowlist secret
+    (tmp_path / ".env").write_text("\n".join(lines) + "\n")
     monkeypatch.chdir(tmp_path)
     assert AnthropicEnv().api_key is None
     assert NewsShadowEnv().v4_shadow is False
