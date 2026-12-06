@@ -236,7 +236,7 @@ pydantic-settings(`shared/config/settings.py`, 루트 `Settings` 가 `.env` 를 
 | `GPTQ_TRADING_` | `WINDOW_START`(09:00), `WINDOW_END`(15:30), `MAX_POSITION_SIZE`, `MIN_RISK_REWARD`, `MAX_DAILY_LOSS`, `POSITION_RISK_PERCENT`, `MIN_SIGNAL_CONFIDENCE`, `MIN_SENTIMENT_SCORE` — 라이브 사용처 없음 |
 | `GPTQ_` (broker) | `BROKER_TYPE`(paper), `KIWOOM_APP_KEY`, `KIWOOM_APP_SECRET`, `KIWOOM_ACCOUNT_NO`, `KIWOOM_IS_MOCK`(true); 레거시 `ALPACA_*` |
 | `GPTQ_OPENAI_` | 레거시 `API_KEY`, `MODEL`, `TEMPERATURE`, `MAX_TOKENS`, `TIMEOUT` |
-| `GPTQ_` (server·log·ML·security·root) | `HOST`, `PORT`, `WORKERS`, `DEBUG`, `RELOAD`; `LOG_LEVEL`, `LOG_FORMAT`, `LOG_FILE`; `MLFLOW_TRACKING_URI`, `MODEL_REGISTRY_PATH`; `SECRET_KEY`, `CORS_ORIGINS`, `ALLOWED_HOSTS`; `ENV`, `APP_NAME` |
+| `GPTQ_` (server·log·ML·security·root) | `HOST`, `PORT`, `WORKERS`, `DEBUG`, `RELOAD`; `LOG_LEVEL`, `LOG_FORMAT`, `LOG_FILE`; `MLFLOW_TRACKING_URI`, `MODEL_REGISTRY_PATH`; `SECRET_KEY`, `CORS_ORIGINS`, `ALLOWED_HOSTS`; `ENV`, `APP_NAME` | <!-- pragma: allowlist secret -->
 
 셸·크론 전용: 데몬은 `../quant-airflow/.env`(키움·Anthropic 키, `KR_QUANT_DB`)와 `./.env`(`GPTQ_DATABASE_URL`)를 읽는다.
 18:30 크론은 `../quant-airflow/.env` 전체를 export 한다. `docker-compose.yml` 은 `POSTGRES_*`, `REDIS_*` 를 읽는다.

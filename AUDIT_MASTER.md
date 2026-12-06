@@ -15,12 +15,12 @@
 | 등급 | 건수 | ID |
 |---|---|---|
 | Critical | 0 | — |
-| High | 6 | A-01, A-02(+A-08), A-03, A-04, A-16, A-17 |
+| High | 7 | A-01, A-02(+A-08), A-03, A-04, A-16, A-17, A-18 |
 | Medium | 12 | A-05, A-06, A-07, B-01, B-02, B-03, B-04, B-06, B-08, B-11, B-12, O-01 |
 | Low | 17 | A-08~A-15, B-05, B-07, B-09, B-10, B-13, O-02, D-01~D-03 |
 
 실매매는 2026-09-17 부터 정지 상태라 A-02 의 실손 위험은 재개 전까지 잠재적이다. 지금 돌고 있는 `--paper`
-데몬에는 A-03·A-04 가 직접 걸린다(전진 게이트 입력 오염). A-16·A-17 은 파일별 심층 리뷰(`docs/code_reviews/`) 중 발견했다.
+데몬에는 A-03·A-04 가 직접 걸린다(전진 게이트 입력 오염). A-16·A-17·A-18 은 파일별 심층 리뷰(`docs/code_reviews/`) 중 발견했다.
 
 신뢰도: **확인** = 코드 경로를 끝까지 읽어 확인, **추정** = 경로는 확인했으나 트리거 조건이 운영 환경에 달림.
 
@@ -195,6 +195,27 @@
  def main() -> None:
 +    configure_logging(stream=sys.stderr)  # stdout 은 JSON-RPC 전용
 ```
+
+### [High] A-18 `logger.exception` 의 트레이스백이 로그에서 사라진다 (확인 — 운영 로그로 실측)
+
+- `src/daytrade_it/shared/logging/logger.py:132-142,161-165` — `structlog.configure` 의 체인(`_get_shared_processors`)과
+  `ProcessorFormatter` 의 `processors=[remove_processors_meta, renderer]` 어디에도 `format_exc_info` 가 없다. 이것을 넣은
+  `_get_json_processors`(`:65-72`)는 호출되지 않는다. JSON 렌더러는 `exc_info` 를 `true` 로만 찍는다.
+- 실측: 런타임 `data/news_signal_daemon.log` 에 `"exc_info": true` 105건, `Traceback` 0건. 그중 101건이
+  `news_signal_poller: scoring failed` — 판정 실패 원인을 로그로 알 수 없다(A-06 진단도 불가).
+
+```diff
+--- a/src/daytrade_it/shared/logging/logger.py
+     formatter = structlog.stdlib.ProcessorFormatter(
+         ...
+         processors=[
+             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
++            *([structlog.processors.format_exc_info] if format == "json" else []),
+             renderer,
+         ],
+     )
+```
+(콘솔 렌더러는 예외를 직접 그리므로 JSON 일 때만 넣는다.)
 
 ### [Medium] A-05 진입 5분 TTL 시점의 일시 API 오류가 매수 주문을 호가창에 남긴다 (확인)
 
@@ -495,7 +516,7 @@ A-02 의 수정에 포함한다(`auto_trader.py:956-961`).
 - `.gitignore:101-103` 은 `.env`, `.env.local`, `.env.*.local` 만 막는다. `.env.*` + `!.env.example` 로 넓힌다.
   `mlruns.db`(`.env.example` 의 `sqlite:///mlruns.db`), `*.sqlite`, `token*.json` 도 추가한다.
 - 기본값 자격증명: `shared/config/settings.py:94`·`alembic.ini:11`(`gptquant:gptquant@localhost`),
-  `settings.py:682` `secret_key="change-me-in-production"`, `docker/docker-compose.yml:39` 빈 Redis 비밀번호.
+  `settings.py:682` `secret_key="change-me-in-production"`, `docker/docker-compose.yml:39` 빈 Redis 비밀번호. <!-- pragma: allowlist secret -->
   라이브 poller 는 `os.environ["GPTQ_DATABASE_URL"]` 로 읽어 영향이 없다.
 - `.github/workflows/ci.yml` 에 `permissions:` 블록이 없다(`commit-identity.yml:19` 는 `contents: read`).
 
@@ -598,6 +619,7 @@ FastAPI·CLI 를 남길지(README 가 설치 절차로 안내한다)는 사용�
 | 4 | High | A-02, A-08 | `application/trading/auto_trader.py` | 회귀 테스트: 남이 산 같은 종목을 팔지 않음 |
 | 4b | High | A-16 | `application/handlers/backtest.py`, `infrastructure/external/quant_airflow_db_client.py` | 회귀 가드: `src/` 의 일봉 직접 읽기 허용 목록 |
 | 4c | High | A-17 | `shared/logging/logger.py`, `interfaces/mcp/mcp_server.py` | 회귀 테스트: stdio 진입점 로그가 stderr 로 |
+| 4d | High | A-18 | `shared/logging/logger.py` | 회귀 테스트: JSON 로그에 트레이스백 포함 |
 | 5 | Medium | A-05, A-07, A-06 | `auto_trader.py`, poller, `anthropic_client.py` | 실매매 재개 전 |
 | 6 | Medium | B-01, B-06 | `auto_trader.py`, `external/__init__.py` | 저위험 |
 | 7 | Medium | O-01 | `.env.example` | 문서성 |
