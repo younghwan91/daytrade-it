@@ -229,4 +229,4 @@ class TestExportEnvFile:
         )
         assert proc.stdout == "rc=1\n"
         assert SENTINEL not in proc.stdout + proc.stderr
-        assert not _KV_LINE.search(proc.stdout + proc.stderr)
+        assert not _KV_LINE.search(proc.stderr)
