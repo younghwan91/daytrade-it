@@ -364,7 +364,7 @@ requires-dist = [
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.26.0" },
     { name = "kiwoom-client", specifier = ">=0.4.0" },
     { name = "krx-news-client", specifier = ">=0.5.0" },
-    { name = "krx-quant-core", specifier = "==0.7.0" },
+    { name = "krx-quant-core", specifier = "==0.10.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.8.0" },
     { name = "numpy", specifier = ">=1.26.0" },
     { name = "pandas", specifier = ">=2.2.0" },
@@ -621,16 +621,16 @@ wheels = [
 
 [[package]]
 name = "krx-quant-core"
-version = "0.7.0"
+version = "0.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "kiwoom-client" },
     { name = "numpy" },
     { name = "pandas" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c3/ff/74511aa2bf05559dbe42dbf95a21f63e077d00ee5be6ebff6bea085fa272/krx_quant_core-0.7.0.tar.gz", hash = "sha256:8156bdf881704f271cf07a58baf40e554457f2f7f285f4dd3d19dd02ef87ecb0", size = 392467, upload-time = "2026-10-08T17:42:59.303Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ca/77/b5dd640efbd2b62f247a65b90662f7ac57be371d31d51a3e5cb573f5b5ee/krx_quant_core-0.10.0.tar.gz", hash = "sha256:e4dbb092700ff0ec6003243d790c159006025f5c3a38f8de7b19f9451ee36ed5", size = 564381, upload-time = "2026-12-07T16:03:08.58Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/52/25/a9a83b1319b7c335ab5367b22338c29b022b332564dad23aa3a36c7a093a/krx_quant_core-0.7.0-py3-none-any.whl", hash = "sha256:042f97bfb9ad157d82337a6250b84c8e70bf1c9db1cccacdb16fb634d03fc365", size = 233980, upload-time = "2026-10-08T17:42:57.611Z" },
+    { url = "https://files.pythonhosted.org/packages/79/79/d09d6462c804b35ed5037b4394931a62988a131ff2a70fba57d12e3b7cd0/krx_quant_core-0.10.0-py3-none-any.whl", hash = "sha256:f0979b8dd4c11ffe0d3453fbb79dc61468dada2a2498a531fe7c4cdccad2be3b", size = 400584, upload-time = "2026-12-07T16:03:07.059Z" },
 ]
 
 [[package]]
