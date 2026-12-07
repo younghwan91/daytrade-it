@@ -1,0 +1,48 @@
+{
+ "title": "판정 프롬프트 v5 사전등록 정정 1 — 실행 전 quant 리뷰 반영: surprise 일치(A5), 실전 전환 조건, 재전송 규칙, 평가 집합 해시",
+ "at": "2026-12-08T12:00:00+09:00",
+ "amends": "2026-12-08-prompt-v5-prereg.json (cb85a26). 이 파일에 적지 않은 항목(design·system_lines·user_template_lines·metrics·A1·A2·A4·C1 임계값·not_allowed)은 그대로다.",
+ "reason": "실행 전 리뷰(quant-reviewer, MAJOR 3·MINOR 7). 배치는 한 건도 보내지 않았고 결과는 없다. (M1) 운영 진입 순서는 surprise 가 정한다(auto_trader.rank_batch 가 (-surprise, -score) 로 정렬, news_entry.build_entry_candidate 가 surprise 를 넘기고 replay/day_replay 도 같은 정렬) — 그런데 A0~A4 는 점수만 본다. (M2) live_switch 의 replay_parity 조건은 실행할 수 없다: 리플레이는 저장된 v2 판정을 쓰고 모델을 다시 부르지 않으며, replay_parity 에는 '판정이 바뀌어 생긴 차이' 등급이 없다. (M3) failed_items 규칙이 코드와 다르다: store() 는 extract_json 을 통과한 답을 모두 캐시하므로 값 범위 위반(스키마 위반)은 캐시되고 실패로 세어지며 다시 보내지 않는다. 다시 보내는 것은 JSON 추출 실패와 API 실패뿐이고, 횟수 상한이 없어 미수집 배치를 거두려고 다시 돌릴 때마다 또 뽑았다.",
+ "invalid_run_seen": false,
+ "invalid_run_seen_note": "보지 않았다 — eval 을 한 번도 돌리지 않았다(배치·count_tokens 등 API 호출 0건). data/eval/cache 에 v2·v2r·v5 haiku-5-5 캐시·원장·usage 파일이 없다.",
+ "changes": {
+  "A5_surprise": "새 판정 조건. 두 변형 모두 BUY(score > 0.15)인 쌍에서: surprise_agree(v5, v2) ≥ surprise_agree(v2r, v2) − 0.05 이고 |mean surprise(v5) − mean surprise(v2)| ≤ 0.1 (같은 v5∩v2 BUY 쌍 위에서). surprise_agree(X, v2) = X 와 v2 가 모두 BUY 인 쌍 중 surprise 가 같은 비율. 그런 쌍이 하나도 없으면(어느 쪽이든) A5 는 실패다(확인할 수 없으면 채택하지 않는다). 구현: eval_news_prompts.agreement 의 surprise_agree_buy·surprise_mean_diff_buy, prompt_v5_verdict 의 A5_surprise, 상수 V5_SURPRISE_MARGIN·V5_SURPRISE_MEAN_DIFF.",
+  "A3_subject": "subject_agree(v5, v2) ≥ subject_agree(v2r, v2) − 0.05 이고 ≥ 0.85 (절대 하한 추가, 상수 V5_SUBJECT_FLOOR).",
+  "A0_schema": "v5 첫 배치 실패율 ≤ max(v2 첫 배치 실패율, v2r 첫 배치 실패율) + 0.02. 첫 배치 실패율 = 209 쌍 중, 그 쌍이 처음 들어간 배치(배치 원장 created 행 순서)에서 parse_features 를 통과하는 판정을 얻지 못한 비율(API 실패·JSON 추출 실패·값 범위 위반 모두 실패). 재전송 뒤의 최종 실패율(schema_fail_rate)은 보고만 한다.",
+  "failed_items": "정확한 규칙: (1) 배치 항목이 succeeded 가 아니거나(errored·expired·canceled·missing) 답에서 JSON 객체를 뽑지 못하면 캐시하지 않는다. (2) JSON 객체를 뽑은 답은 값이 스키마 범위를 벗어나도 캐시하고, 일치도 계산에서 parse_features 실패로 빠지며 다시 보내지 않는다. (3) 캐시되지 않은 쌍은 다시 보내되, 쌍마다 시도 횟수는 그 변형의 배치 원장(<variant>__<model>.batches.jsonl)의 created 행에 그 키가 나온 횟수로 세고 최대 2회다(MAX_ATTEMPTS_PER_KEY). 스크립트는 첫 배치를 거둔 뒤 남은 실패를 같은 실행에서 한 번 더 보낸다. 미수집 배치를 거두려고 다시 실행해도 원장 횟수가 2 인 쌍은 보내지 않는다. 2회 뒤에도 남은 실패는 최종 실패로 센다. (4) 캐시 행에는 그 판정을 낸 batch_id 를 적는다(첫 배치 실패율 계산용).",
+  "fresh_arms": "data/eval/cache 에 v2__claude-haiku-5-5 캐시는 없다(2026-09-13 캐시는 Haiku 4.5 로 data/legacy/ 에 있다). 따라서 세 변형 모두 새로 판정한다: 요청 3 × 209 = 627. 원 사전등록 arms.v2 의 '캐시가 있으면 재사용' 은 적용되지 않는다. 다른 날·다른 코드로 만든 캐시를 섞지 않는다: --compare 는 배치를 보내기 전에, 기존 캐시 행 중 batch_id 가 없거나 그 변형의 배치 원장에 없는 batch_id 를 가진 행이 있으면 멈춘다. 세 변형의 첫 배치는 같은 실행(같은 날)에서 만든다.",
+  "eval_set_hash": "data/eval/news_eval_set.jsonl 은 sha256 1c9a3edf5daf5b264d99d7cd34d0b841541692f9775deed5266a64a97fcfc09f, 209 행으로 고정한다. --compare 는 행 수 검사 뒤 이 해시를 검사하고, 다르면 배치를 보내기 전에 멈춘다(EVAL_SET_SHA256). 다른 집합으로 바꿔 돌리지 않는다.",
+  "request_bytes": "원 사전등록 design.v2 의 '평가 스크립트의 v2 요청 바이트도 그대로다' 는 평가 스크립트 안에서만 참이다: 평가 v2·v2r 은 USER_V2.format 에 요약을 strip 하지 않고 넣고, 운영 build_prompt 와 v5(build_prompt_v5)는 strip 한다. 평가 집합의 요약 51건이 끝에 공백을 갖고 있어(리뷰어 측정) 그 쌍들의 v2 평가 요청은 운영 v2 요청과 바이트가 다르다. v2r 은 평가 v2 와 바이트까지 같다(테스트가 지킨다). v5 대 v2 차이에는 이 공백 차이가 함께 들어간다.",
+  "v5_vs_v2_content": "원 사전등록의 '필드 정의는 바꾸지 않았다' 를 고친다: 필드 정의는 같은 문장이고, 회사 지칭이 '{name}' 에서 '이 종목' 으로 바뀌었으며 범위 규칙('기사에 다른 회사가 함께 나와도 이 종목에 대해서만 답한다')이 더해졌다. subject 판단에 영향을 줄 수 있는 변경이라 A3 에 절대 하한 0.85 를 둔다.",
+  "report_only": "보고만 하고 판정에 쓰지 않는 것을 더한다: BUY 불일치 쌍 수(v5 대 v2, v2r 대 v2 각각: base 만 BUY, 상대만 BUY) — agreement 의 buy_discordant. 변형별 첫 배치 실패율과 최종 실패율. 일치도·분포·A1~A5 는 그대로 최종 유효 쌍(n_valid)에서 잰다.",
+  "C1_cache": "C1 은 배치 안에서의 캐시 적중만 본다(배치 안 적중은 best-effort). 데몬의 동기 호출에서 캐시가 걸리는지는 C1 이 보여 주지 않는다 — 실전 전환 조건 (b) 가 확인한다.",
+  "cost_estimate": "원 사전등록 upper_bound 를 고친다: v5 system 은 약 2,040자(한글 815자)이고 보수 추정(하한) 약 713 토큰이다. 상한은 한글·기타 모두 1자 ≈ 1토큰으로 잡는다: v5 요청 입력 ≤ system 2,050 + user 650 = 2,700 토큰, v2·v2r 도 같은 상한 2,700 으로 묶는다. 입력 627 × 2,700 ≈ 1.69M × $0.05 = $0.085, 캐시 쓰기 할증(1.25× − 1×) 최대 209 × 2,050 × $0.0125/MTok ≈ $0.005, 출력 627 × 200 = 0.125M × $0.25 = $0.031 → 상한 약 $0.12. 단가는 claude-haiku-5-5 표준 $0.10/$0.50 per MTok 의 Batch 50% 할인가($0.05 입력 / $0.25 출력) 그대로다."
+ },
+ "live_switch": {
+  "replaces": "원 사전등록 live_switch.precondition·replay_parity 를 대신한다(forward_gate 항목은 아래 c 로 대체).",
+  "precondition": "채택 자격(eligible) + 아래 (a)(b)(c) 모두 + 사용자 명시 승인. 하나라도 없으면 데몬 프롬프트를 바꾸지 않는다.",
+  "a_replay_parity": "전환 코드로 simnode 에서 scripts/eval/replay_parity.py --paper 를 최근 종이 거래일들에 돌려 PASS('other' 없음, 리플레이 중 오류 로그 없음). 리플레이는 저장된 판정(v2)을 그대로 쓰고 모델을 다시 부르지 않으므로, 이 PASS 는 '전환 코드가 판정 뒤의 로직을 바꾸지 않았다' 만 보인다. 판정 변화의 영향은 보이지 않는다.",
+  "b_paper_smoke": "전환 코드로 종이 데몬(--paper, 크론 데몬과 lock 이 겹치지 않는 시간 — 장 마감 뒤 또는 휴장일, 사용자 승인 후) 스모크: 판정 원장에 prompt_version='v5' 가 남고, 답이 parse_features 를 통과하며, 두 번째 이후 동기 호출의 usage.cache_read_input_tokens > 0 이다.",
+  "c_forward_gate_amend": "프롬프트가 바뀌기 전에, 전진 게이트 측정 구간을 전환일에서 나누는 forward_gate 사전등록 amend 파일(docs/research/frozen/2026-10-13-no-chase-regular-close-amendN.json 다음 번호)을 커밋한다. v2 구간과 v5 구간의 거래를 한 표본으로 섞지 않는다.",
+  "counterfactual": "바뀐 판정이 진입을 어떻게 바꾸는지(같은 날 v2 판정 대신 v5 판정을 넣었을 때 진입·순서가 달라지는 거래)는 반사실 보고로만 낸다. PASS 조건이 아니다."
+ },
+ "constants": {
+  "EXPECTED_EVAL_ROWS": 209,
+  "EVAL_SET_SHA256": "1c9a3edf5daf5b264d99d7cd34d0b841541692f9775deed5266a64a97fcfc09f",
+  "MAX_ATTEMPTS_PER_KEY": 2,
+  "V5_SCHEMA_MARGIN": 0.02,
+  "V5_BUY_MARGIN": 0.03,
+  "V5_BUY_FLOOR": 0.9,
+  "V5_SIGN_MARGIN": 0.03,
+  "V5_SIGN_FLOOR": 0.85,
+  "V5_SUBJECT_MARGIN": 0.05,
+  "V5_SUBJECT_FLOOR": 0.85,
+  "V5_BUY_RATE_DIFF": 0.05,
+  "V5_MEAN_SCORE_DIFF": 0.05,
+  "V5_SPEARMAN_MARGIN": 0.05,
+  "V5_SURPRISE_MARGIN": 0.05,
+  "V5_SURPRISE_MEAN_DIFF": 0.1
+ },
+ "verdict_rule": "A0~A5 와 C1 이 모두 통과하면 '채택 자격'. A 하나라도 실패하면 '기각'. A 는 모두 통과하고 C1 만 실패하면 '보류'. 임계값은 점 추정으로 판정한다. 스크립트의 eval_news_prompts.prompt_v5_verdict 가 이 규칙의 구현이고, 상수는 위 constants 와 같다(단위 테스트가 강제). 채택 자격은 실전 전환의 필요조건일 뿐이다 — 전환은 live_switch 를 따른다.",
+ "guard": "tests/unit/scripts/test_prompt_v5_eval.py (A5, A3 하한, 첫 배치 실패율로 A0, 시도 2회 상한, 해시 불일치 시 배치 전 정지, 외래 캐시 정지, 상수 = 이 파일 constants), tests/unit/infrastructure/test_anthropic_batch.py (ledger_attempts)"
+}

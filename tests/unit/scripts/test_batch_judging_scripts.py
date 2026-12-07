@@ -202,4 +202,9 @@ def test_eval_judge_all_batches_only_uncached_rows(
         ("a1", {"subject": "main"}),
         ("a2", {"cached": True}),
     ]
-    assert _jsonl(cache)[-1] == {"key": "a1|005930", "judgment": {"subject": "main"}}
+    # Rows gain the producing batch id (prompt v5 prereg amend1); old rows still read.
+    assert _jsonl(cache)[-1] == {
+        "key": "a1|005930",
+        "judgment": {"subject": "main"},
+        "batch_id": "msgbatch_1",
+    }

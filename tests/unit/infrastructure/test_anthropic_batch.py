@@ -17,6 +17,7 @@ from daytrade_it.infrastructure.external.anthropic_batch import (
     BatchRequest,
     BatchSubmitError,
     batch_request_body,
+    ledger_attempts,
     run_message_batch,
 )
 from daytrade_it.infrastructure.external.anthropic_client import (
@@ -272,3 +273,69 @@ def test_no_work_needs_no_api_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     summary = run_message_batch([], ledger_path=tmp_path / "l.jsonl", on_results=_Sink())
     assert summary.submitted == 0
     assert not (tmp_path / "l.jsonl").exists()
+
+
+def test_succeeded_items_carry_the_usage_counts(tmp_path: Path) -> None:
+    """Issue #24: cache hits are read from each item's usage, so the helper keeps it."""
+    usage = {
+        "input_tokens": 120,
+        "output_tokens": 80,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 900,
+        "cache_creation": {"ephemeral_5m_input_tokens": 0},  # nested: dropped
+        "service_tier": "batch",  # not a count: dropped
+    }
+
+    def answer(entry: dict[str, Any]) -> dict[str, Any]:
+        user = entry["params"]["messages"][0]["content"]
+        if user.endswith("bare"):
+            return succeeded("{}")  # no usage object at all
+        if user.endswith("bad"):
+            return {"type": "errored", "error": {"type": "error", "error": {"type": "x"}}}
+        return succeeded("{}", usage=usage)
+
+    sink = _Sink()
+    run_message_batch(
+        _requests("ok", "bare", "bad"),
+        ledger_path=tmp_path / "l.jsonl",
+        on_results=sink,
+        api=FakeBatchServer(answer).api(),
+        sleep=FakeTime().sleep,
+    )
+
+    assert sink.by_key["ok"].usage == {
+        "input_tokens": 120,
+        "output_tokens": 80,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 900,
+    }
+    assert sink.by_key["bare"].usage is None
+    assert sink.by_key["bad"].usage is None
+    assert sink.by_key["bad"].text is None
+
+
+def test_ledger_attempts_lists_every_batch_a_key_was_sent_in(tmp_path: Path) -> None:
+    """Prompt v5 amend1: resends are capped by counting the ledger's created rows."""
+    ledger = tmp_path / "l.jsonl"
+    assert ledger_attempts(ledger) == {}
+
+    def answer(entry: dict[str, Any]) -> dict[str, Any]:
+        user = entry["params"]["messages"][0]["content"]
+        if user.endswith("bad"):
+            return {"type": "errored", "error": {"type": "error", "error": {"type": "x"}}}
+        return succeeded("{}")
+
+    server = FakeBatchServer(answer)
+    for keys in (("ok", "bad"), ("bad",)):
+        run_message_batch(
+            _requests(*keys),
+            ledger_path=ledger,
+            on_results=_Sink(),
+            api=server.api(),
+            sleep=FakeTime().sleep,
+        )
+
+    assert ledger_attempts(ledger) == {
+        "ok": ["msgbatch_1"],
+        "bad": ["msgbatch_1", "msgbatch_2"],
+    }

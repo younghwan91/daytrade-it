@@ -25,7 +25,9 @@ Flow of :func:`run_message_batch` (reference: quant-airflow ``collectors/news_ju
    canceled / missing item) closes the batch in the ledger. A crash in between makes
    the next run collect the same batch again, which callers skip by key.
 
-Item failures never raise; they come back with ``text=None`` and are recorded. A batch
+Item failures never raise; they come back with ``text=None`` and are recorded. A succeeded
+item also carries the answer's ``usage`` token counts (cache writes/reads included), so a
+prompt evaluation can check that its system prefix is actually cached (issue #24). A batch
 still running at the timeout stays open and is counted in ``in_flight``.
 """
 
@@ -64,6 +66,7 @@ __all__ = [
     "BatchSubmitError",
     "MessageBatchesAPI",
     "batch_request_body",
+    "ledger_attempts",
     "run_message_batch",
 ]
 
@@ -124,6 +127,10 @@ class BatchItemResult:
         text: First text block of the answer (as the sync path reads it); None unless
             ``status`` is ``succeeded``.
         error: Short error description for a failed item, else None.
+        usage: Integer fields of the answer's ``usage`` (``input_tokens``,
+            ``output_tokens``, ``cache_creation_input_tokens``,
+            ``cache_read_input_tokens``, ...), so callers can check prompt caching;
+            None when the item failed or the answer carried no ``usage``.
     """
 
     key: str
@@ -132,6 +139,7 @@ class BatchItemResult:
     status: str
     text: str | None
     error: str | None = None
+    usage: dict[str, int] | None = None
 
 
 @dataclass
@@ -322,6 +330,31 @@ def _open_batches(ledger_path: Path) -> list[_OpenBatch]:
     return [b for batch_id, b in created.items() if batch_id not in collected]
 
 
+def ledger_attempts(ledger_path: Path) -> dict[str, list[str]]:
+    """Every batch each key was sent in, from the ledger's ``created`` rows.
+
+    A caller that caps resends counts attempts here: the ledger is written right after
+    each ``create``, so it survives crashes and reruns.
+
+    Args:
+        ledger_path: The batch ledger (JSONL); a missing file means no attempts.
+
+    Returns:
+        ``{key: [batch_id, ...]}`` in ledger (creation) order; ``len`` is the attempt
+        count and the first id is the key's first batch.
+    """
+    attempts: dict[str, list[str]] = {}
+    if not ledger_path.exists():
+        return attempts
+    for row in read_jsonl(ledger_path, required_keys=("event", "batch_id")).rows:
+        if row["event"] != _EVENT_CREATED or not isinstance(row.get("items"), dict):
+            continue
+        batch_id = str(row["batch_id"])
+        for key in row["items"].values():
+            attempts.setdefault(str(key), []).append(batch_id)
+    return attempts
+
+
 def _error_text(result: dict[str, Any]) -> str | None:
     """Short description of a failed item's error (type and message, no prompt text).
 
@@ -336,6 +369,25 @@ def _error_text(result: dict[str, Any]) -> str | None:
         return None
     inner = error.get("error") if isinstance(error.get("error"), dict) else error
     return f"{inner.get('type', 'error')}: {inner.get('message', '')}".strip()
+
+
+def _usage_counts(message: dict[str, Any]) -> dict[str, int] | None:
+    """The integer token counts of a succeeded item's ``usage`` object.
+
+    Nested objects (e.g. ``cache_creation`` per TTL) and non-integer values
+    (``service_tier``) are dropped; the top-level counts are what callers need.
+
+    Args:
+        message: The item's ``result.message`` object.
+
+    Returns:
+        ``{field: count}`` for every integer field of ``usage``; None when the
+        message has no ``usage`` object.
+    """
+    usage = message.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    return {str(k): v for k, v in usage.items() if isinstance(v, int) and not isinstance(v, bool)}
 
 
 def _map_results(batch: _OpenBatch, rows: Iterable[dict[str, Any]]) -> list[BatchItemResult]:
@@ -359,8 +411,15 @@ def _map_results(batch: _OpenBatch, rows: Iterable[dict[str, Any]]) -> list[Batc
         status = str(result.get("type", _RESULT_MISSING))
         key = batch.items[custom_id]
         if status == _RESULT_SUCCEEDED and isinstance(result.get("message"), dict):
-            text = response_text(result["message"])
-            by_id[custom_id] = BatchItemResult(key, custom_id, batch.batch_id, status, text)
+            message = result["message"]
+            by_id[custom_id] = BatchItemResult(
+                key,
+                custom_id,
+                batch.batch_id,
+                status,
+                response_text(message),
+                usage=_usage_counts(message),
+            )
         else:
             by_id[custom_id] = BatchItemResult(
                 key, custom_id, batch.batch_id, status, None, _error_text(result)
