@@ -22,18 +22,28 @@ Haiku 5.5 만 쓴다 — 4.5 캐시 파일은 `data/legacy/` 에 보관했다. �
 클라이언트(`anthropic_client.request_payload`)와 같다. 판정은 Message Batches 로 보낸다
 (`anthropic_batch.run_message_batch`, AGENTS.md "Batch API 의무") — 미캐시 건만 한 배치로,
 배치 id 는 캐시 옆 `<variant>__<model>.batches.jsonl` 원장에 남아 재실행이 이어받는다.
+배치 결과의 요청별 `usage`(캐시 쓰기·읽기 토큰 포함)는 `<variant>__<model>.usage.jsonl` 에 남는다.
+
+프롬프트 v5 (#24, 사전등록 docs/research/frozen/2026-12-08-prompt-v5-prereg.json):
+  uv run python scripts/eval/eval_news_prompts.py --compare v2,v2r,v5 --model claude-haiku-5-5
+`--compare base,retest,candidate` 는 세 변형을 배치로 판정한 뒤 결과 열(excess 등)을 읽지 않고
+일치도·점수 분포·usage·사전등록 판정(`prompt_v5_verdict`)만 출력한다. v2r 은 v2 와 같은 요청 바이트의
+재판정(같은 프롬프트로도 생기는 불일치의 바닥), v5 는 `anthropic_client.build_prompt_v5`.
+Batch 크레딧을 쓰므로 사용자 승인 후에만 돌린다.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 import re
 import statistics as st
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
+from typing import Any
 
 from scipy.stats import spearmanr
 
@@ -42,6 +52,13 @@ from daytrade_it.infrastructure.external.anthropic_batch import (
     BatchRequest,
     MessageBatchesAPI,
     run_message_batch,
+)
+from daytrade_it.infrastructure.external.anthropic_client import (
+    SIGNAL_THRESHOLD,
+    ArticleFeatures,
+    SchemaError,
+    build_prompt_v5,
+    parse_features,
 )
 
 EVAL_SET = Path("data/eval/news_eval_set.jsonl")
@@ -136,7 +153,11 @@ PROMPTS = {
     "v2": (SYSTEM_V2, USER_V2),
     "v3": (SYSTEM_V3, USER_V3),
     "v4": (SYSTEM_V2, USER_V4),
+    # v2 retest: byte-identical requests in a separate cache (prompt v5 prereg, #24).
+    "v2r": (SYSTEM_V2, USER_V2),
 }
+#: Built by anthropic_client.build_prompt_v5 instead of a template here (one source).
+PROMPT_V5 = "v5"
 
 TOSS_DETAIL_DIR = Path("data/eval/toss_detail")
 FULL_BODY_MAX_CHARS = 3000
@@ -271,6 +292,45 @@ class Scored:
     judgment: dict
 
 
+def pair_key(r: dict) -> str:
+    """Cache key of one (article, ticker) pair."""
+    return f"{r['article_id']}|{r['ticker']}"
+
+
+def usage_path(variant: str, model: str) -> Path:
+    """Per-request usage log of one variant (next to its cache and batch ledger)."""
+    return CACHE_DIR / f"{variant}__{model}.usage.jsonl"
+
+
+def build_request(variant: str, r: dict) -> tuple[str, str]:
+    """(system, user) for one eval row. v5 comes from the client module; the rest from PROMPTS."""
+    body = r["summary"] or ""
+    if variant == "v4":
+        body = full_body(r["article_id"]) or body
+    if variant == PROMPT_V5:
+        return build_prompt_v5(
+            code=r["ticker"],
+            name=r["name"] or "-",
+            market=r["market"],
+            sector=r["sector"],
+            title=r["title"] or "",
+            body=body,
+            category=r["category"],
+        )
+    system, user_tpl = PROMPTS[variant]
+    user = user_tpl.format(
+        code=r["ticker"],
+        name=r["name"],
+        market=r["market"],
+        sector=r["sector"] or "-",
+        title=r["title"],
+        body=body,
+        category=r["category"] or "",
+        material_types=MATERIAL_TYPES,
+    )
+    return system, user
+
+
 def judge_all(
     rows: list[dict], variant: str, model: str, *, api: MessageBatchesAPI | None = None
 ) -> list[Scored] | None:
@@ -290,30 +350,27 @@ def judge_all(
             rec = json.loads(line)
             cache[rec["key"]] = rec["judgment"]
 
-    system, user_tpl = PROMPTS[variant]
-    key_of = lambda r: f"{r['article_id']}|{r['ticker']}"  # noqa: E731
-
     requests: list[BatchRequest] = []
     for r in rows:
-        key = key_of(r)
+        key = pair_key(r)
         if key in cache:
             continue
-        body = r["summary"] or ""
-        if variant == "v4":
-            body = full_body(r["article_id"]) or body
-        user = user_tpl.format(
-            code=r["ticker"],
-            name=r["name"],
-            market=r["market"],
-            sector=r["sector"] or "-",
-            title=r["title"],
-            body=body,
-            category=r["category"] or "",
-            material_types=MATERIAL_TYPES,
-        )
+        system, user = build_request(variant, r)
         requests.append(BatchRequest(key=key, system=system, user=user))
 
     def store(results: list[BatchItemResult]) -> None:
+        # Every collected item's usage is logged, cached or not: it was billed, and the
+        # prompt-caching check (#24) reads cache_read_input_tokens from here.
+        with usage_path(variant, model).open("a", encoding="utf-8") as u:
+            for res in results:
+                rec = {
+                    "key": res.key,
+                    "batch_id": res.batch_id,
+                    "custom_id": res.custom_id,
+                    "status": res.status,
+                    "usage": res.usage,
+                }
+                u.write(json.dumps(rec, ensure_ascii=False) + "\n")
         with cache_path.open("a", encoding="utf-8") as f:
             for res in results:
                 if res.key in cache:
@@ -340,7 +397,220 @@ def judge_all(
             f"({ledger_path}) -- rerun to collect them"
         )
         return None
-    return [Scored(r, cache[key_of(r)]) for r in rows if key_of(r) in cache]
+    return [Scored(r, cache[pair_key(r)]) for r in rows if pair_key(r) in cache]
+
+
+# --- Prompt v5 comparison (prereg docs/research/frozen/2026-12-08-prompt-v5-prereg.json) ---
+# Outcome-free: only judgments and usage are read, never excess/ret (no holdout is spent).
+
+#: Rows of data/eval/news_eval_set.jsonl the 2026-09-13 eval used; --compare stops on any
+#: other count before sending a batch (prereg data.rows).
+EXPECTED_EVAL_ROWS = 209
+
+#: claude-haiku-5-5 Batch prices, USD per million tokens (standard $0.10 in / $0.50 out,
+#: Batch 50 % off; 5-minute cache write 1.25x, cache read 0.1x of input). Source: Anthropic
+#: pricing as cached 2026-11-03 -- re-check before the run (prereg cost_estimate.prices).
+BATCH_USD_PER_MTOK = {
+    "input_tokens": 0.05,
+    "cache_creation_input_tokens": 0.0625,
+    "cache_read_input_tokens": 0.005,
+    "output_tokens": 0.25,
+}
+
+#: Adoption thresholds, copied from prereg adoption_rule (A0-A4).
+V5_SCHEMA_MARGIN = 0.02
+V5_BUY_MARGIN = 0.03
+V5_BUY_FLOOR = 0.90
+V5_SIGN_MARGIN = 0.03
+V5_SIGN_FLOOR = 0.85
+V5_SUBJECT_MARGIN = 0.05
+V5_BUY_RATE_DIFF = 0.05
+V5_MEAN_SCORE_DIFF = 0.05
+V5_SPEARMAN_MARGIN = 0.05
+
+
+def valid_features(judgments: dict[str, dict]) -> dict[str, ArticleFeatures]:
+    """Judgments that pass the live parser (parse_features), by pair key."""
+    out: dict[str, ArticleFeatures] = {}
+    for key, judgment in judgments.items():
+        try:
+            out[key] = parse_features(judgment)
+        except SchemaError:
+            continue
+    return out
+
+
+def _sign(x: float) -> int:
+    return (x > 0) - (x < 0)
+
+
+def _is_buy(f: ArticleFeatures) -> bool:
+    return f.score() > SIGNAL_THRESHOLD
+
+
+def _spearman(a: list[float], b: list[float]) -> float:
+    if len(set(a)) < 2 or len(set(b)) < 2:
+        return float("nan")
+    return float(spearmanr(a, b).statistic)
+
+
+def agreement(
+    base: dict[str, ArticleFeatures], other: dict[str, ArticleFeatures], keys: list[str]
+) -> dict[str, Any]:
+    """Agreement of two variants on the same pairs (prereg metrics)."""
+    pairs = [(base[k], other[k]) for k in keys]
+
+    def share(same: Callable[[ArticleFeatures, ArticleFeatures], bool]) -> float:
+        return sum(same(a, b) for a, b in pairs) / len(pairs) if pairs else float("nan")
+
+    return {
+        "n": len(pairs),
+        "buy_agree": share(lambda a, b: _is_buy(a) == _is_buy(b)),
+        "sign_agree": share(lambda a, b: _sign(a.score()) == _sign(b.score())),
+        "label_agree": share(lambda a, b: a.to_sentiment().label == b.to_sentiment().label),
+        "subject_agree": share(lambda a, b: a.subject == b.subject),
+        "field_agree": {
+            f.name: share(lambda a, b, name=f.name: getattr(a, name) == getattr(b, name))
+            for f in fields(ArticleFeatures)
+        },
+        "spearman": _spearman([a.score() for a, _ in pairs], [b.score() for _, b in pairs]),
+    }
+
+
+def distribution(features: dict[str, ArticleFeatures], keys: list[str]) -> dict[str, Any]:
+    """Score distribution of one variant on the given pairs."""
+    scores = sorted(features[k].score() for k in keys)
+    if len(scores) < 2:
+        return {"n": len(scores)}
+    deciles = st.quantiles(scores, n=10, method="inclusive")
+    return {
+        "n": len(scores),
+        "mean": st.mean(scores),
+        "sd": st.pstdev(scores),
+        "p10": deciles[0],
+        "p50": st.median(scores),
+        "p90": deciles[-1],
+        "zero_share": sum(s == 0 for s in scores) / len(scores),
+        "buy_share": sum(s > SIGNAL_THRESHOLD for s in scores) / len(scores),
+    }
+
+
+def compare_variants(
+    rows: list[dict], judged: dict[str, dict[str, dict]], base: str, retest: str, candidate: str
+) -> dict[str, Any]:
+    """Prereg comparison: schema failures, distributions and pairwise agreement."""
+    keys = [pair_key(r) for r in rows]
+    arms = (base, retest, candidate)
+    feats = {v: valid_features(judged.get(v, {})) for v in arms}
+    common = [k for k in keys if all(k in feats[v] for v in arms)]
+    return {
+        "arms": {"base": base, "retest": retest, "candidate": candidate},
+        "n_rows": len(keys),
+        "n_valid": len(common),
+        "schema_fail_rate": {
+            v: 1 - sum(k in feats[v] for k in keys) / len(keys) if keys else float("nan")
+            for v in arms
+        },
+        "distribution": {v: distribution(feats[v], common) for v in arms},
+        "pairs": {
+            "candidate~base": agreement(feats[base], feats[candidate], common),
+            "retest~base": agreement(feats[base], feats[retest], common),
+            "candidate~retest": agreement(feats[retest], feats[candidate], common),
+        },
+    }
+
+
+def usage_summary(path: Path) -> dict[str, Any]:
+    """Token totals, cache writes/reads and Batch cost from one usage log.
+
+    A batch collected twice (crash before its ledger row) logs its items twice; the
+    last row per (batch_id, custom_id) counts.
+    """
+    latest: dict[tuple[str, str], dict] = {}
+    if path.exists():
+        for line in path.open(encoding="utf-8"):
+            if line.strip():
+                rec = json.loads(line)
+                latest[(rec["batch_id"], rec["custom_id"])] = rec
+    usages = [rec["usage"] for rec in latest.values() if rec.get("usage")]
+    totals = {name: sum(u.get(name, 0) for u in usages) for name in BATCH_USD_PER_MTOK}
+    reads = [u.get("cache_read_input_tokens", 0) for u in usages]
+    writes = [u.get("cache_creation_input_tokens", 0) for u in usages]
+    cost = sum(totals[name] * price for name, price in BATCH_USD_PER_MTOK.items()) / 1e6
+    return {
+        "requests": len(latest),
+        "with_usage": len(usages),
+        "n_cache_read": sum(x > 0 for x in reads),
+        "n_cache_write": sum(x > 0 for x in writes),
+        "max_cache_write_tokens": max(writes, default=0),
+        **totals,
+        "cost_usd_batch": round(cost, 4),
+    }
+
+
+def prompt_v5_verdict(report_: dict[str, Any], candidate_usage: dict[str, Any]) -> dict[str, Any]:
+    """The prereg adoption rule: eligible / rejected / on_hold, with every check.
+
+    eligible = A0-A4 and C1 pass (채택 자격); rejected = an A check fails (기각);
+    on_hold = every A passes but C1 (cache hit) fails (보류).
+    """
+    arms = report_["arms"]
+    base, retest, cand = arms["base"], arms["retest"], arms["candidate"]
+    fail = report_["schema_fail_rate"]
+    dist = report_["distribution"]
+    new = report_["pairs"]["candidate~base"]
+    floor = report_["pairs"]["retest~base"]
+    buy_ok = new["buy_agree"] >= max(floor["buy_agree"] - V5_BUY_MARGIN, V5_BUY_FLOOR)
+    sign_ok = new["sign_agree"] >= max(floor["sign_agree"] - V5_SIGN_MARGIN, V5_SIGN_FLOOR)
+    dist_ok = "mean" in dist[cand] and "mean" in dist[base]
+    if dist_ok:
+        buy_rate_gap = abs(dist[cand]["buy_share"] - dist[base]["buy_share"])
+        mean_gap = abs(dist[cand]["mean"] - dist[base]["mean"])
+        rho_ok = new["spearman"] >= floor["spearman"] - V5_SPEARMAN_MARGIN
+        dist_ok = buy_rate_gap <= V5_BUY_RATE_DIFF and mean_gap <= V5_MEAN_SCORE_DIFF and rho_ok
+    checks = {
+        "A0_schema": fail[cand] <= max(fail[base], fail[retest]) + V5_SCHEMA_MARGIN,
+        "A1_buy": buy_ok,
+        "A2_sign": sign_ok,
+        "A3_subject": new["subject_agree"] >= floor["subject_agree"] - V5_SUBJECT_MARGIN,
+        "A4_distribution": dist_ok,
+        "C1_cache": candidate_usage.get("n_cache_read", 0) >= 1,
+    }
+    a_pass = all(ok for name, ok in checks.items() if name.startswith("A"))
+    if not a_pass:
+        verdict = "rejected"
+    elif checks["C1_cache"]:
+        verdict = "eligible"
+    else:
+        verdict = "on_hold"
+    return {"verdict": verdict, "checks": checks}
+
+
+def run_compare(rows: list[dict], arms: list[str], model: str) -> None:
+    """--compare: judge three arms through batches, then print the outcome-free report."""
+    if len(arms) != 3:
+        raise SystemExit("--compare takes base,retest,candidate (e.g. v2,v2r,v5)")
+    if len(rows) != EXPECTED_EVAL_ROWS:
+        raise SystemExit(
+            f"{EVAL_SET} has {len(rows)} rows, prereg expects {EXPECTED_EVAL_ROWS} -- "
+            "stop and ask (prompt v5 prereg data.rows); nothing was sent"
+        )
+    digest = hashlib.sha256(EVAL_SET.read_bytes()).hexdigest()
+    print(f"eval set {EVAL_SET} rows={len(rows)} sha256={digest}")
+    judged: dict[str, dict[str, dict]] = {}
+    for variant in arms:
+        scored = judge_all(rows, variant, model)
+        if scored is not None:
+            judged[variant] = {pair_key(s.row): s.judgment for s in scored}
+    if len(judged) < len(arms):
+        print("some batches are still running -- rerun the same command to collect them")
+        return
+    base, retest, candidate = arms
+    result = compare_variants(rows, judged, base, retest, candidate)
+    usage = {v: usage_summary(usage_path(v, model)) for v in arms}
+    verdict = prompt_v5_verdict(result, usage[candidate])
+    out = {"report": result, "usage": usage, "verdict": verdict}
+    print(json.dumps(out, ensure_ascii=False, indent=1))
 
 
 def boot_ci(vals: list[float], n: int = 2000) -> tuple[float, float]:
@@ -389,16 +659,25 @@ def main() -> None:
     parser.add_argument(
         "--show-test", action="store_true", help="also print the held-out test split"
     )
+    parser.add_argument(
+        "--compare",
+        default=None,
+        help="base,retest,candidate (prompt v5 prereg: v2,v2r,v5) -- agreement, usage and "
+        "verdict only; outcome columns are not read and --variants is ignored",
+    )
     args = parser.parse_args()
 
     rows = [json.loads(line) for line in EVAL_SET.open(encoding="utf-8")]
+    if args.compare:
+        run_compare(rows, args.compare.split(","), args.model)
+        return
     global DEV_END  # noqa: PLW0603
     for variant in args.variants.split(","):
         scored = judge_all(rows, variant, args.model)
         if scored is None:
             continue
         print(f"\n[{variant} / {args.model}] judged {len(scored)}/{len(rows)}")
-        for label, fn, thr in RULES[variant]:
+        for label, fn, thr in RULES.get(variant, []):
             if args.show_test:
                 report(label, scored, fn, thr)
             else:

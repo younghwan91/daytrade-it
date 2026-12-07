@@ -376,6 +376,116 @@ def build_prompt(
     return _SYSTEM, user
 
 
+# --- Prompt v5 (evaluation only; the daemon still runs v2) ------------------
+# Issue #24: v2's cache_control system block (`_SYSTEM`, ~200 chars) is below
+# Haiku 5.5's 512-token minimum cache prefix and the fixed field definitions sit
+# in the user part after the article, so nothing is cached. v5 moves every fixed
+# instruction into one constant system block that names no company ("이 종목")
+# and sends only the stock and the article as user. The text is frozen in
+# docs/research/frozen/2026-12-08-prompt-v5-prereg.json (`design.system_lines`,
+# `design.user_template_lines`); a unit test keeps the two identical. Nothing in
+# the live path calls `build_prompt_v5` until the prereg's adoption rule,
+# `replay_parity.py` and the user's approval say so.
+
+#: Prompt-version tag of v5 (``PROMPT_VERSION`` stays ``"v2"`` for the daemon).
+PROMPT_VERSION_V5 = "v5"
+
+_SYSTEM_V5 = """\
+너는 한국 상장사 기사에서 고정 스키마 필드를 채우는 추출기다.
+
+입력:
+- user 메시지의 첫 줄 "이 종목:" 뒤에 판정 대상 회사의 이름·종목코드·시장·업종이 있다. 이 지시문에서 "이 종목"은 그 회사를 가리킨다. 시장·업종이 "-" 이면 그 정보가 없다는 뜻이다.
+- 그다음 줄들에 기사 제목, 본문(요약), 분류가 있다. 이 기사는 이 종목 관련으로 분류된 기사다. 본문은 원문 전체가 아니라 짧은 요약이고, 분류는 비어 있을 수 있다.
+
+규칙:
+- 주어진 텍스트에 적힌 내용만 쓴다. 배경지식으로 보충하지 않는다.
+- 이 작업에 시세 판단은 포함되지 않는다. 스키마에 없는 것은 답하지 않는다.
+- 근거가 없으면 가장 보수적인 값(unknown 또는 0)을 고른다.
+- 모든 판단은 **이 종목** 기준이다. 기사에 다른 회사가 함께 나와도 이 종목에 대해서만 답한다.
+- 본문에 없는 내용은 추정하지 않는다. 인터뷰·칼럼·업계 동향 기사는 대체로 repeat 이고 강도가 낮다.
+- 출력은 JSON 객체 하나뿐이다. 코드펜스·설명·주석을 붙이지 않는다.
+
+아래 필드를 모두 채운다.
+
+subject: 이 기사에서 이 종목의 비중. main(기사의 주인공) / partial(여러 회사 중 하나로 비중 있게 다룸) / mention(업계 나열·지나가는 언급·다른 회사가 주인공)
+reports_price_move: 기사가 이 종목의 **이미 일어난** 주가 움직임(급등·급락·상한가·하한가·신고가·장 마감 시세)을 주요 내용으로 보도하는가. true / false
+material_type: 재료 유형. 다음 중 하나 — 수주 / 실적 / 신약 / 증설 / 정책 / 테마 / 루머 / 지분 / 기타
+persistence: 실적에 반영되는 지속성. one_off / multi_quarter / structural
+specificity: 구체성. 0(방향만) / 1(대상·시기 중 하나) / 2(둘 다, 금액 없음) / 3(금액·기간·상대방 모두)
+freshness: new(처음 알려짐) / follow_up(기존 건 진행 경과) / repeat(이미 알려진 내용의 재보도·해설·칼럼)
+surprise: 이 내용이 기존 기대와 얼마나 다른가. 0(예상된 일·일정대로) / 1(다소 뜻밖) / 2(크게 뜻밖)
+sentiment_direction: 이 종목 사업에 미치는 방향. -1 / 0 / 1
+sentiment_strength: 그 방향의 강도. 0 / 1 / 2 / 3
+scale_vs_size: 이 종목 규모 대비 사안의 크기. unknown / small / medium / large
+
+material_type 값의 뜻:
+- 수주: 공급·납품·용역 계약의 체결이나 해지
+- 실적: 매출·영업이익·순이익의 발표, 잠정치, 전망
+- 신약: 임상 단계 진입·결과, 품목 허가, 기술이전
+- 증설: 공장·설비·생산능력 투자
+- 정책: 정부·국회·규제 기관의 제도·예산·규제 변화
+- 테마: 개별 사건 없이 업종·테마 흐름으로 묶여 다뤄짐
+- 루머: 회사가 확인하지 않은 설·관측 보도
+- 지분: 지분 취득·처분, 최대주주 변경, 자사주, 유상증자·전환사채
+- 기타: 위 어디에도 해당하지 않음
+
+값의 형식:
+- subject·material_type·persistence·freshness·scale_vs_size 는 위에 적힌 값 중 하나를 글자 그대로 쓴다.
+- specificity·surprise·sentiment_direction·sentiment_strength 는 정수로 쓴다.
+- reports_price_move 는 true 또는 false 로 쓴다.
+- 키 이름을 바꾸거나 필드를 더하거나 빼지 않는다.
+
+출력 형식 예시:
+{"subject":"main","reports_price_move":false,"material_type":"수주","persistence":"multi_quarter","specificity":3,"freshness":"new","surprise":1,"sentiment_direction":1,"sentiment_strength":2,"scale_vs_size":"medium"}"""
+
+_USER_TEMPLATE_V5 = """\
+이 종목: {name}({code}, {market}, 업종: {sector})
+
+제목: {title}
+본문(요약): {body}
+분류: {category}"""
+
+
+def build_prompt_v5(
+    *,
+    code: str,
+    name: str,
+    market: str | None,
+    sector: str | None,
+    title: str,
+    body: str,
+    category: str | None,
+) -> tuple[str, str]:
+    """Build the v5 prompt for one (article, company) pair (evaluation only, issue #24).
+
+    The system text is the same constant for every pair, so it forms a cacheable
+    prefix; the user text carries only the stock and the article. Same inputs and
+    the same ``"-"``/``""`` defaults as :func:`build_prompt`.
+
+    Args:
+        code: Six-digit KRX code.
+        name: Company name.
+        market: Market name; ``"-"`` when None.
+        sector: Sector name; ``"-"`` when None.
+        title: Article title.
+        body: Dashboard summary.
+        category: Toss category; empty when None.
+
+    Returns:
+        ``(system, user)`` prompt texts.
+    """
+    user = _USER_TEMPLATE_V5.format(
+        code=code.strip(),
+        name=name.strip(),
+        market=market or "-",
+        sector=sector or "-",
+        title=title.strip(),
+        body=body.strip(),
+        category=category or "",
+    )
+    return _SYSTEM_V5, user
+
+
 # --- HTTP call ---------------------------------------------------------------
 
 DEFAULT_MODEL = "claude-haiku-5-5"

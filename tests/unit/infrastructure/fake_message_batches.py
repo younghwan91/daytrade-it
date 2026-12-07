@@ -17,9 +17,12 @@ from daytrade_it.infrastructure.external.anthropic_batch import BATCHES_URL, Mes
 RESULTS_HOST = "https://results.invalid"
 
 
-def succeeded(text: str) -> dict[str, Any]:
-    """A ``succeeded`` result whose message has one text block."""
-    return {"type": "succeeded", "message": {"content": [{"type": "text", "text": text}]}}
+def succeeded(text: str, usage: dict[str, Any] | None = None) -> dict[str, Any]:
+    """A ``succeeded`` result whose message has one text block (and ``usage`` if given)."""
+    message: dict[str, Any] = {"content": [{"type": "text", "text": text}]}
+    if usage is not None:
+        message["usage"] = usage
+    return {"type": "succeeded", "message": message}
 
 
 class FakeBatchServer:
