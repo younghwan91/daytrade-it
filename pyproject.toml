@@ -39,7 +39,7 @@ dependencies = [
     "pyarrow>=15.0.0",
     # External APIs
     "httpx>=0.26.0",
-    "krx-news-client>=0.4.0",
+    "krx-news-client>=0.5.0",
     "kiwoom-client>=0.4.0",
     # 시장 규칙·비용모델·공시 게이트 등 국장 공통 로직의 정본(scalp-it 과 공유).
     "krx-quant-core==0.7.0",
