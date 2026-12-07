@@ -455,7 +455,9 @@ def judge_all(
 EXPECTED_EVAL_ROWS = 209
 #: sha256 of that file (prereg amend1 eval_set_hash); --compare stops on any other hash
 #: before sending a batch.
-EVAL_SET_SHA256 = "1c9a3edf5daf5b264d99d7cd34d0b841541692f9775deed5266a64a97fcfc09f"  # pragma: allowlist secret
+EVAL_SET_SHA256 = (
+    "1c9a3edf5daf5b264d99d7cd34d0b841541692f9775deed5266a64a97fcfc09f"  # pragma: allowlist secret
+)
 
 #: claude-haiku-5-5 Batch prices, USD per million tokens (standard $0.10 in / $0.50 out,
 #: Batch 50 % off; 5-minute cache write 1.25x, cache read 0.1x of input). Source: Anthropic

@@ -345,7 +345,9 @@ def _titled_rows(*titles: str) -> list[dict[str, Any]]:
 
 def _title_of(entry: dict[str, Any]) -> str:
     user = entry["params"]["messages"][0]["content"]
-    return next(line for line in user.splitlines() if line.startswith("제목: T-"))[len("제목: T-") :]
+    return next(line for line in user.splitlines() if line.startswith("제목: T-"))[
+        len("제목: T-") :
+    ]
 
 
 def test_resend_rule_and_attempt_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

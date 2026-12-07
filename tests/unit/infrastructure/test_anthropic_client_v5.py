@@ -121,8 +121,8 @@ def test_v5_user_carries_only_stock_and_article() -> None:
 
 def test_v5_text_is_the_preregistered_text() -> None:
     design = json.loads(PREREG.read_text(encoding="utf-8"))["design"]
-    assert anthropic_client._SYSTEM_V5 == "\n".join(design["system_lines"])
-    assert anthropic_client._USER_TEMPLATE_V5 == "\n".join(design["user_template_lines"])
+    assert "\n".join(design["system_lines"]) == anthropic_client._SYSTEM_V5
+    assert "\n".join(design["user_template_lines"]) == anthropic_client._USER_TEMPLATE_V5
 
 
 def test_live_prompt_version_stays_v2() -> None:
