@@ -1532,9 +1532,17 @@ class AutoTrader:
     def _own_holdings(self) -> dict[str, int] | None:
         """Shares the trader bought today and still holds; None if unreadable.
 
+        With no entry today (and an intact ledger) the answer is ``{}`` without a positions
+        lookup: `_own_from` only counts restored entries, and the poller calls this every
+        tick (#26, one Kiwoom kt00018 call per 30 s on the shared app key). A pending or
+        unknown entry is in ``entries`` and so still reads positions; so does a damaged
+        ledger day, whose entries may be incomplete.
+
         Returns:
             Ticker -> shares, or None.
         """
+        if not self._state.entries and not self._state.unreadable_lines:
+            return {}
         above = self._above_baseline()
         return None if above is None else self._own_from(above)
 

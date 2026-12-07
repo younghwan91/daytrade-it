@@ -1379,3 +1379,69 @@ async def test_baseline_without_account_or_git_still_lets_the_entry_through(
 def test_git_sha_is_a_commit_hash_or_none() -> None:
     sha = auto_trader._git_sha()
     assert sha is None or (len(sha) == 40 and int(sha, 16) >= 0)
+
+
+class _CountingBroker(FakeBroker):
+    """Counts `get_positions` calls (one Kiwoom kt00018 each on the shared app key)."""
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self.position_calls = 0
+
+    def get_positions(self) -> list[Position]:
+        self.position_calls += 1
+        return super().get_positions()
+
+
+def _poller_tick(trader: AutoTrader) -> dict[str, int] | None:
+    """What the poller does every 30 s: `manage()`, then the held-ticker pin refresh."""
+    trader.manage()
+    return trader._own_holdings()
+
+
+@pytest.mark.parametrize("hhmm", ["10:00", "15:10"])
+def test_no_entry_day_tick_does_not_read_positions(tmp_path: Path, hhmm: str) -> None:
+    """#26: with nothing bought today the answer is {} -- no positions lookup per tick."""
+    broker, clock = _CountingBroker(), Clock(hhmm)
+    broker.positions["000660"] = 7  # the user's own shares: never the trader's
+    trader = _trader(tmp_path, broker, clock)
+    for _ in range(3):
+        assert _poller_tick(trader) == {}
+        clock.advance(seconds=30)
+    assert broker.position_calls == 0
+    assert broker.orders == []
+
+
+async def test_pending_entry_tick_still_reads_positions(tmp_path: Path) -> None:
+    """An unfilled (pending) entry is in `entries`: its fill is only visible in positions."""
+    broker, clock = _CountingBroker(), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal("005930"))
+    assert trader._state.open_entry_orders  # resting, fill unknown
+    broker.position_calls = 0
+    assert _poller_tick(trader) == {}
+    assert broker.position_calls >= 1
+    broker.fill("0000001", "005930")
+    broker.position_calls = 0
+    assert _poller_tick(trader) == {"005930": 1}
+    assert broker.position_calls >= 1
+
+
+def test_damaged_day_without_restored_entry_still_reads_positions(tmp_path: Path) -> None:
+    """#19 + #26: a damaged ledger may have lost the entry row -- positions are still read."""
+    broker, clock = _CountingBroker(), Clock("10:00")
+    broker.positions["005930"] = 1  # a lost entry that filled
+    path = tmp_path / "ledger" / "2026-09-14.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        '{"ts": "2026-09-14T09:00:00+09:00", "event": "baseline", "positions": {}}\n'
+        '{"ts": "2026-09-14T09:59:00+09:00", "event": "entry_s\n',
+        encoding="utf-8",
+    )
+    trader = _trader(tmp_path, broker, clock)
+    trader.manage()
+    assert trader._state.unreadable_lines == [2]
+    assert trader._state.entries == {}
+    broker.position_calls = 0
+    assert trader._own_holdings() == {}  # nothing restored as ours: never sold
+    assert broker.position_calls == 1

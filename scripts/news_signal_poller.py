@@ -65,12 +65,12 @@ import asyncio
 import datetime as dt
 import json
 import sys
+import typing
 from dataclasses import asdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-import httpx
 from kiwoom_client import KiwoomAPI
 from krx_quant_core.execution.oms import AlreadyRunning, InstanceLock
 from sqlalchemy import select
@@ -96,6 +96,7 @@ from daytrade_it.infrastructure.external.quant_airflow_db_client import (
 )
 from daytrade_it.infrastructure.external.toss_news_client import (
     TossNewsClient,
+    detail_scraper,
     extract_full_body,
     fetch_article_detail,
 )
@@ -140,11 +141,6 @@ POLLER_LOCK_PATH = LEDGER_DIR / "poller.lock"
 PAPER_POLLER_LOCK_PATH = PAPER_LEDGER_DIR / "poller.lock"
 JUDGMENT_DIR = DATA_DIR / "news_judgments"
 DETAIL_ARCHIVE_DIR = DATA_DIR / "toss_detail"
-DETAIL_HTTP_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36"
-}
-#: Timeout of the Toss article-detail client, seconds.
-DETAIL_HTTP_TIMEOUT_S = 15
 #: Liquid ticker (Samsung Electronics) whose bars stand in for "the market traded that day"
 #: at startup: the previous trading day and the prior session's regular minute bars.
 SESSION_PROBE_CODE = "005930"
@@ -337,6 +333,19 @@ class JudgmentLog:
         self._keys.add(key)
 
 
+def judgment_key(article: NewsArticle, ticker: Ticker) -> str:
+    """Pair key `<article id>|<ticker>` used by `JudgmentLog`.
+
+    Args:
+        article: The polled article.
+        ticker: One tagged company of the article.
+
+    Returns:
+        The pair key.
+    """
+    return f"{article.id}|{ticker.value}"
+
+
 def session_close_kst(day: dt.date) -> dt.datetime:
     """Signal expiry for a session: `SESSION_CLOSE` (15:20) KST on `day`.
 
@@ -390,7 +399,7 @@ async def process_pair(
             ``enter_batch`` instead of being entered at once.
         paper_seen: Paper-mode in-memory dedup set; None in live mode.
     """
-    pair_key = f"{article.id}|{ticker.value}"
+    pair_key = judgment_key(article, ticker)
     if judgments.seen(pair_key):
         return
 
@@ -633,7 +642,9 @@ async def process_article(
 ) -> None:
     """Judge every known tagged company of a fresh article during the session.
 
-    Fetches and archives the article detail (full body) under `data/toss_detail/` first.
+    Fetches and archives the article detail (full body) under `data/toss_detail/` first,
+    unless every known pair is already in today's `JudgmentLog` (a restart re-polling judged
+    articles): `process_pair` would skip each of them, so the detail is not fetched again.
     Errors from the detail fetch or archive propagate to the poll loop, which logs them.
 
     Args:
@@ -641,7 +652,7 @@ async def process_article(
         stocks: Stock master by six-digit code.
         stale_before: Articles published before this (previous session close) are skipped.
         expires_at: Signal expiry; nothing is judged at or after it.
-        **deps: ``http`` (httpx client for the detail fetch) plus the remaining
+        **deps: ``toss_detail`` (``detail_scraper()`` for the detail fetch) plus the remaining
             ``process_pair`` keyword arguments.
     """
     # Published before the previous session closed: that session already
@@ -654,10 +665,13 @@ async def process_article(
     known = [(t, stocks[t.value]) for t in article.tickers if t.value in stocks]
     if not known:
         return
+    judgments = typing.cast(JudgmentLog, deps["judgments"])
+    if all(judgments.seen(judgment_key(article, ticker)) for ticker, _stock in known):
+        return
 
     full_body_text: str | None = None
-    http = deps.pop("http")
-    detail = await fetch_article_detail(http, str(article.url))  # type: ignore[arg-type]
+    toss_detail = deps.pop("toss_detail")
+    detail = await fetch_article_detail(toss_detail, str(article.url))  # type: ignore[arg-type]
     if detail is not None:
         day_dir = DETAIL_ARCHIVE_DIR / dt.datetime.now(KST).date().isoformat()
         day_dir.mkdir(parents=True, exist_ok=True)
@@ -901,7 +915,7 @@ async def _run_locked(
         async with (
             AnthropicClient() as claude,
             TossNewsClient() as news_client,
-            httpx.AsyncClient(headers=DETAIL_HTTP_HEADERS, timeout=DETAIL_HTTP_TIMEOUT_S) as http,
+            detail_scraper() as toss_detail,
         ):
             next_news_poll = dt.datetime.now(KST)
             kill_logged = False
@@ -979,7 +993,7 @@ async def _run_locked(
                                 db=db,
                                 trader=trader,
                                 judgments=judgments,
-                                http=http,
+                                toss_detail=toss_detail,
                                 pending=pending,
                                 paper_seen=paper_seen,
                             )
