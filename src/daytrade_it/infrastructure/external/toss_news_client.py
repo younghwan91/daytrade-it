@@ -301,46 +301,58 @@ TOSS_NEWS_DETAIL_URL = NEWS_DETAIL_URL
 news_id_from_article_url = news_id_from_url
 
 
-async def fetch_article_detail(client: httpx.AsyncClient, url: str) -> dict | None:
+#: Timeout of one article-detail request on the live path, seconds.
+DETAIL_TIMEOUT_S = 15.0
+
+
+def detail_scraper() -> TossScraper:
+    """``TossScraper`` for the live detail fetch: one attempt, no throttle sleep.
+
+    The library defaults (0.5-1.5s random gap between requests, retries with
+    backoff on 429/5xx) suit backfills; the poller judges each article against
+    a signal expiry, so a slow or failing detail just means "judge on the
+    summary" -- ``fetch_article_detail`` returns None and the article goes on.
+    """
+    scraper = TossScraper()
+    scraper.min_delay = 0
+    scraper.max_delay = 0
+    scraper.max_retries = 1
+    scraper.timeout = DETAIL_TIMEOUT_S
+    return scraper
+
+
+async def fetch_article_detail(scraper: TossScraper, url: str) -> dict | None:
     """Raw Toss article detail payload for an article URL, or None if unavailable.
 
-    Deliberately returns the *raw* ``result.kr`` dict (plus ``news_id``) rather
-    than ``TossScraper.fetch_article_detail``'s parsed ``NewsArticle``: the
-    live poller archives this payload under ``data/toss_detail/`` in the same
-    shape as the eval cache (typed body blocks included), which the parsed
-    model does not preserve. It also keeps the live path free of the
-    scraper's request throttle and retry sleeps. URL/id parsing and the
-    endpoint come from the library.
+    The request and ``result.kr`` extraction are
+    ``TossScraper.fetch_article_detail_raw`` (krx-news-client >= 0.5.0). The
+    *raw* dict is kept rather than the parsed ``NewsArticle`` because the live
+    poller archives it under ``data/toss_detail/`` in the same shape as the
+    eval cache (typed body blocks included). Pass ``detail_scraper()`` so the
+    live path has no throttle or retry sleeps.
 
     Args:
-        client: Shared HTTP client used for the single GET.
+        scraper: Scraper from ``detail_scraper()``, shared across articles.
         url: Toss article URL to derive the ``newsId`` from.
 
     Returns:
         ``{"news_id": ..., **result.kr}``, or None when the URL has no news id,
-        the request fails or is non-2xx, the body is not JSON, or
-        ``result.kr`` is missing/empty. Never raises for those cases.
+        the article does not exist, the request fails or is blocked
+        (``TossBlockedError``), the body is not JSON, or ``result.kr`` is
+        missing/empty. Never raises for those cases: an HTML/WAF page served
+        with 200 used to escape as JSONDecodeError and kill the poller's whole
+        batch (audit A-03).
     """
     news_id = news_id_from_url(url)
     if news_id is None:
         return None
     try:
-        resp = await client.get(NEWS_DETAIL_URL.format(news_id=news_id))
-    except httpx.HTTPError as exc:
+        detail = await scraper.fetch_article_detail_raw(news_id)
+    except (httpx.HTTPError, ValueError) as exc:
+        # ValueError covers TossBlockedError/TossResponseError and a non-JSON body.
         logger.warning("Toss news detail request failed", news_id=news_id, error=str(exc))
         return None
-    if not resp.is_success:
-        return None
-    # A 200 can still carry an HTML/WAF page: JSONDecodeError is a ValueError, and
-    # letting it escape killed the poller's whole batch (and its pending entries).
-    try:
-        payload = resp.json()
-    except ValueError as exc:
-        logger.warning("Toss news detail is not JSON", news_id=news_id, error=str(exc))
-        return None
-    result = payload.get("result") if isinstance(payload, dict) else None
-    detail = result.get("kr") if isinstance(result, dict) else None
-    if not isinstance(detail, dict) or not detail:
+    if detail is None:
         return None
     return {"news_id": news_id, **detail}
 

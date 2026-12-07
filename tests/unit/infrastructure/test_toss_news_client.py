@@ -297,16 +297,36 @@ def test_detail_helpers_delegate_to_library() -> None:
 
 
 class TestFetchArticleDetail:
+    """``fetch_article_detail`` rides on ``TossScraper.fetch_article_detail_raw``
+    (krx-news-client >= 0.5.0) but keeps the live-path contract: one attempt, no
+    throttle sleep, never raises, ``news_id`` added to the raw ``result.kr``."""
+
     URL = (
         "https://tossinvest.com/news?contentType=news&contentParams="
         "%7B%22id%22%3A%22yna_AKR20260913056700017%22%7D"
     )
 
     @staticmethod
-    def _client(handler):  # type: ignore[no-untyped-def]
+    def _scraper(handler):  # type: ignore[no-untyped-def]
+        """The live detail scraper with its HTTP client swapped for a mock transport."""
         import httpx
 
-        return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        from daytrade_it.infrastructure.external.toss_news_client import detail_scraper
+
+        scraper = detail_scraper()
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+        async def get_client() -> httpx.AsyncClient:
+            return client
+
+        scraper.get_client = get_client  # type: ignore[method-assign]
+        return scraper
+
+    def test_live_scraper_never_sleeps_or_retries(self) -> None:
+        from daytrade_it.infrastructure.external.toss_news_client import detail_scraper
+
+        scraper = detail_scraper()
+        assert (scraper.min_delay, scraper.max_delay, scraper.max_retries) == (0, 0, 1)
 
     async def test_returns_raw_kr_payload_with_news_id(self) -> None:
         import httpx
@@ -320,8 +340,7 @@ class TestFetchArticleDetail:
             blocks = [{"type": "text", "content": "본문"}]
             return httpx.Response(200, json={"result": {"kr": {"title": "t", "content": blocks}}})
 
-        async with self._client(handler) as client:
-            detail = await fetch_article_detail(client, self.URL)
+        detail = await fetch_article_detail(self._scraper(handler), self.URL)
 
         assert seen == ["https://wts-info-api.tossinvest.com/api/v2/news/yna_AKR20260913056700017"]
         assert detail == {
@@ -335,16 +354,36 @@ class TestFetchArticleDetail:
 
         from daytrade_it.infrastructure.external.toss_news_client import fetch_article_detail
 
+        calls: list[int] = []
         responses = iter(
             [httpx.Response(200, json={"result": None}), httpx.Response(404), httpx.Response(500)]
         )
 
-        async with self._client(lambda _req: next(responses)) as client:
-            assert await fetch_article_detail(client, self.URL) is None
-            assert await fetch_article_detail(client, self.URL) is None
-            assert await fetch_article_detail(client, self.URL) is None
-            # No newsId in the URL: no request at all.
-            assert await fetch_article_detail(client, "https://tossinvest.com/news") is None
+        def handler(_request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            return next(responses)
+
+        scraper = self._scraper(handler)
+        assert await fetch_article_detail(scraper, self.URL) is None
+        assert await fetch_article_detail(scraper, self.URL) is None
+        assert await fetch_article_detail(scraper, self.URL) is None
+        assert len(calls) == 3  # the 500 is not retried
+        # No newsId in the URL: no request at all.
+        assert await fetch_article_detail(scraper, "https://tossinvest.com/news") is None
+        assert len(calls) == 3
+
+    async def test_session_block_returns_none(self) -> None:
+        """Toss has refused session-less requests with 400 invalid-client-state since
+        2026-10-30; the library raises TossBlockedError, the live path must not."""
+        import httpx
+        from krx_news_client.scrapers.toss import BLOCKED_ERROR_CODE
+
+        from daytrade_it.infrastructure.external.toss_news_client import fetch_article_detail
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(400, json={"error": {"code": BLOCKED_ERROR_CODE}})
+
+        assert await fetch_article_detail(self._scraper(handler), self.URL) is None
 
     async def test_transport_error_returns_none(self) -> None:
         import httpx
@@ -354,8 +393,7 @@ class TestFetchArticleDetail:
         def handler(request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("down", request=request)
 
-        async with self._client(handler) as client:
-            assert await fetch_article_detail(client, self.URL) is None
+        assert await fetch_article_detail(self._scraper(handler), self.URL) is None
 
     async def test_non_json_200_body_returns_none(self) -> None:
         """A WAF/HTML page served with 200 must not raise (JSONDecodeError killed the
@@ -367,8 +405,7 @@ class TestFetchArticleDetail:
         def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, html="<html><body>Access denied</body></html>")
 
-        async with self._client(handler) as client:
-            assert await fetch_article_detail(client, self.URL) is None
+        assert await fetch_article_detail(self._scraper(handler), self.URL) is None
 
     async def test_json_without_result_kr_returns_none(self) -> None:
         import httpx
@@ -385,6 +422,6 @@ class TestFetchArticleDetail:
             ]
         )
 
-        async with self._client(lambda _req: next(responses)) as client:
-            for _ in range(5):
-                assert await fetch_article_detail(client, self.URL) is None
+        scraper = self._scraper(lambda _req: next(responses))
+        for _ in range(5):
+            assert await fetch_article_detail(scraper, self.URL) is None

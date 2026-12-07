@@ -71,7 +71,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-import httpx
 from kiwoom_client import KiwoomAPI
 from krx_quant_core.execution.oms import AlreadyRunning, InstanceLock
 from sqlalchemy import select
@@ -97,6 +96,7 @@ from daytrade_it.infrastructure.external.quant_airflow_db_client import (
 )
 from daytrade_it.infrastructure.external.toss_news_client import (
     TossNewsClient,
+    detail_scraper,
     extract_full_body,
     fetch_article_detail,
 )
@@ -141,11 +141,6 @@ POLLER_LOCK_PATH = LEDGER_DIR / "poller.lock"
 PAPER_POLLER_LOCK_PATH = PAPER_LEDGER_DIR / "poller.lock"
 JUDGMENT_DIR = DATA_DIR / "news_judgments"
 DETAIL_ARCHIVE_DIR = DATA_DIR / "toss_detail"
-DETAIL_HTTP_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36"
-}
-#: Timeout of the Toss article-detail client, seconds.
-DETAIL_HTTP_TIMEOUT_S = 15
 #: Liquid ticker (Samsung Electronics) whose bars stand in for "the market traded that day"
 #: at startup: the previous trading day and the prior session's regular minute bars.
 SESSION_PROBE_CODE = "005930"
@@ -657,7 +652,7 @@ async def process_article(
         stocks: Stock master by six-digit code.
         stale_before: Articles published before this (previous session close) are skipped.
         expires_at: Signal expiry; nothing is judged at or after it.
-        **deps: ``http`` (httpx client for the detail fetch) plus the remaining
+        **deps: ``toss_detail`` (``detail_scraper()`` for the detail fetch) plus the remaining
             ``process_pair`` keyword arguments.
     """
     # Published before the previous session closed: that session already
@@ -675,8 +670,8 @@ async def process_article(
         return
 
     full_body_text: str | None = None
-    http = deps.pop("http")
-    detail = await fetch_article_detail(http, str(article.url))  # type: ignore[arg-type]
+    toss_detail = deps.pop("toss_detail")
+    detail = await fetch_article_detail(toss_detail, str(article.url))  # type: ignore[arg-type]
     if detail is not None:
         day_dir = DETAIL_ARCHIVE_DIR / dt.datetime.now(KST).date().isoformat()
         day_dir.mkdir(parents=True, exist_ok=True)
@@ -920,7 +915,7 @@ async def _run_locked(
         async with (
             AnthropicClient() as claude,
             TossNewsClient() as news_client,
-            httpx.AsyncClient(headers=DETAIL_HTTP_HEADERS, timeout=DETAIL_HTTP_TIMEOUT_S) as http,
+            detail_scraper() as toss_detail,
         ):
             next_news_poll = dt.datetime.now(KST)
             kill_logged = False
@@ -998,7 +993,7 @@ async def _run_locked(
                                 db=db,
                                 trader=trader,
                                 judgments=judgments,
-                                http=http,
+                                toss_detail=toss_detail,
                                 pending=pending,
                                 paper_seen=paper_seen,
                             )
