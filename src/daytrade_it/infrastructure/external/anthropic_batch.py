@@ -66,6 +66,7 @@ __all__ = [
     "BatchSubmitError",
     "MessageBatchesAPI",
     "batch_request_body",
+    "ledger_attempts",
     "run_message_batch",
 ]
 
@@ -327,6 +328,31 @@ def _open_batches(ledger_path: Path) -> list[_OpenBatch]:
         elif row["event"] == _EVENT_COLLECTED:
             collected.add(batch_id)
     return [b for batch_id, b in created.items() if batch_id not in collected]
+
+
+def ledger_attempts(ledger_path: Path) -> dict[str, list[str]]:
+    """Every batch each key was sent in, from the ledger's ``created`` rows.
+
+    A caller that caps resends counts attempts here: the ledger is written right after
+    each ``create``, so it survives crashes and reruns.
+
+    Args:
+        ledger_path: The batch ledger (JSONL); a missing file means no attempts.
+
+    Returns:
+        ``{key: [batch_id, ...]}`` in ledger (creation) order; ``len`` is the attempt
+        count and the first id is the key's first batch.
+    """
+    attempts: dict[str, list[str]] = {}
+    if not ledger_path.exists():
+        return attempts
+    for row in read_jsonl(ledger_path, required_keys=("event", "batch_id")).rows:
+        if row["event"] != _EVENT_CREATED or not isinstance(row.get("items"), dict):
+            continue
+        batch_id = str(row["batch_id"])
+        for key in row["items"].values():
+            attempts.setdefault(str(key), []).append(batch_id)
+    return attempts
 
 
 def _error_text(result: dict[str, Any]) -> str | None:

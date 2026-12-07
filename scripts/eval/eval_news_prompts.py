@@ -30,6 +30,10 @@ Haiku 5.5 만 쓴다 — 4.5 캐시 파일은 `data/legacy/` 에 보관했다. �
 일치도·점수 분포·usage·사전등록 판정(`prompt_v5_verdict`)만 출력한다. v2r 은 v2 와 같은 요청 바이트의
 재판정(같은 프롬프트로도 생기는 불일치의 바닥), v5 는 `anthropic_client.build_prompt_v5`.
 Batch 크레딧을 쓰므로 사용자 승인 후에만 돌린다.
+정정 1(`2026-12-08-prompt-v5-prereg-amend1.json`): 평가 집합 sha256 이 다르거나 이 실행의 원장에 없는
+캐시 행이 있으면 배치 전에 멈춘다. API·JSON 추출 실패는 같은 실행에서 한 번 더 보내고 쌍마다 원장 기준
+최대 2회(`MAX_ATTEMPTS_PER_KEY`), 값 범위 위반은 캐시되고 실패로 센다. A0 은 첫 배치 실패율, A5 는
+양쪽 BUY 쌍의 surprise 일치(운영 진입 순서), A3 에 절대 하한 0.85.
 """
 
 from __future__ import annotations
@@ -51,6 +55,7 @@ from daytrade_it.infrastructure.external.anthropic_batch import (
     BatchItemResult,
     BatchRequest,
     MessageBatchesAPI,
+    ledger_attempts,
     run_message_batch,
 )
 from daytrade_it.infrastructure.external.anthropic_client import (
@@ -63,6 +68,10 @@ from daytrade_it.infrastructure.external.anthropic_client import (
 
 EVAL_SET = Path("data/eval/news_eval_set.jsonl")
 CACHE_DIR = Path("data/eval/cache")
+#: Most batches one (variant, model, pair) is ever sent in, counted from the batch ledger
+#: (prompt v5 prereg amend1 failed_items): the first try plus one resend of an API or
+#: JSON-extraction failure. Reruns that collect pending batches never exceed it.
+MAX_ATTEMPTS_PER_KEY = 2
 DEV_END = "2026-09-08"
 
 MATERIAL_TYPES = "수주 / 실적 / 신약 / 증설 / 정책 / 테마 / 루머 / 지분 / 기타"
@@ -302,6 +311,33 @@ def usage_path(variant: str, model: str) -> Path:
     return CACHE_DIR / f"{variant}__{model}.usage.jsonl"
 
 
+def cache_path(variant: str, model: str) -> Path:
+    """Judgment cache of one variant: one ``{key, judgment, batch_id}`` row per pair."""
+    return CACHE_DIR / f"{variant}__{model}.jsonl"
+
+
+def ledger_path(variant: str, model: str) -> Path:
+    """Batch ledger of one variant (anthropic_batch.run_message_batch)."""
+    return CACHE_DIR / f"{variant}__{model}.batches.jsonl"
+
+
+def read_cache(path: Path) -> tuple[dict[str, dict], dict[str, str | None]]:
+    """Judgments by pair key, and the batch that produced each (None on rows without one).
+
+    Rows written before prompt v5 amend1 carry no ``batch_id``.
+    """
+    judgments: dict[str, dict] = {}
+    origin: dict[str, str | None] = {}
+    if path.exists():
+        for line in path.open(encoding="utf-8"):
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            judgments[rec["key"]] = rec["judgment"]
+            origin[rec["key"]] = rec.get("batch_id")
+    return judgments, origin
+
+
 def build_request(variant: str, r: dict) -> tuple[str, str]:
     """(system, user) for one eval row. v5 comes from the client module; the rest from PROMPTS."""
     body = r["summary"] or ""
@@ -334,29 +370,21 @@ def build_request(variant: str, r: dict) -> tuple[str, str]:
 def judge_all(
     rows: list[dict], variant: str, model: str, *, api: MessageBatchesAPI | None = None
 ) -> list[Scored] | None:
-    """Judge uncached pairs in one Message Batch; None while a batch is still running.
+    """Judge uncached pairs through Message Batches; None while a batch is still running.
 
-    The cache file and its row format are unchanged. Batch ids go to a ledger next to it
-    (``<variant>__<model>.batches.jsonl``) so a rerun resumes a running batch instead of
-    paying again. A failed item (API error or unparseable answer) is printed and left
-    uncached; the next run sends it again.
+    Batch ids go to a ledger next to the cache (``<variant>__<model>.batches.jsonl``) so
+    a rerun resumes a running batch instead of paying again. Resend rule (prompt v5
+    prereg amend1 ``failed_items``): an item that failed at the API or whose answer holds
+    no JSON object is printed, left uncached and sent again in a second batch of the same
+    call; an answer with a JSON object is cached even if its values break the schema
+    (parse_features rejects it later; it is not resent). No pair is sent in more than
+    ``MAX_ATTEMPTS_PER_KEY`` batches, counted from the ledger, so reruns cannot redraw
+    it. Cache rows carry the ``batch_id`` that produced them.
     """
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_path = CACHE_DIR / f"{variant}__{model}.jsonl"
-    ledger_path = CACHE_DIR / f"{variant}__{model}.batches.jsonl"
-    cache: dict[str, dict] = {}
-    if cache_path.exists():
-        for line in cache_path.open(encoding="utf-8"):
-            rec = json.loads(line)
-            cache[rec["key"]] = rec["judgment"]
-
-    requests: list[BatchRequest] = []
-    for r in rows:
-        key = pair_key(r)
-        if key in cache:
-            continue
-        system, user = build_request(variant, r)
-        requests.append(BatchRequest(key=key, system=system, user=user))
+    cache_file = cache_path(variant, model)
+    ledger_file = ledger_path(variant, model)
+    cache, _origin = read_cache(cache_file)
 
     def store(results: list[BatchItemResult]) -> None:
         # Every collected item's usage is logged, cached or not: it was billed, and the
@@ -371,7 +399,7 @@ def judge_all(
                     "usage": res.usage,
                 }
                 u.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        with cache_path.open("a", encoding="utf-8") as f:
+        with cache_file.open("a", encoding="utf-8") as f:
             for res in results:
                 if res.key in cache:
                     continue
@@ -384,19 +412,38 @@ def judge_all(
                     print(f"FAILED {variant} {res.key}: {exc}")
                     continue
                 cache[res.key] = judgment
-                f.write(
-                    json.dumps({"key": res.key, "judgment": judgment}, ensure_ascii=False) + "\n"
-                )
+                rec = {"key": res.key, "judgment": judgment, "batch_id": res.batch_id}
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
-    summary = run_message_batch(
-        requests, ledger_path=ledger_path, on_results=store, model=model, api=api
-    )
-    if summary.in_flight:
-        print(
-            f"[{variant}] {summary.in_flight} item(s) still in a running batch "
-            f"({ledger_path}) -- rerun to collect them"
+    # Each round sends every uncached pair still under the cap; a round with nothing to
+    # send ends the loop. Pairs inside a resumed open batch are skipped by
+    # run_message_batch and become sendable in the next round if they failed there.
+    for _round in range(2 * MAX_ATTEMPTS_PER_KEY):
+        attempts = ledger_attempts(ledger_file)
+        requests: list[BatchRequest] = []
+        for r in rows:
+            key = pair_key(r)
+            if key in cache or len(attempts.get(key, ())) >= MAX_ATTEMPTS_PER_KEY:
+                continue
+            system, user = build_request(variant, r)
+            requests.append(BatchRequest(key=key, system=system, user=user))
+        if not requests:
+            break
+        summary = run_message_batch(
+            requests, ledger_path=ledger_file, on_results=store, model=model, api=api
         )
-        return None
+        if summary.in_flight:
+            print(
+                f"[{variant}] {summary.in_flight} item(s) still in a running batch "
+                f"({ledger_file}) -- rerun to collect them"
+            )
+            return None
+    gave_up = sum(pair_key(r) not in cache for r in rows)
+    if gave_up:
+        print(
+            f"[{variant}] {gave_up} pair(s) still failed after {MAX_ATTEMPTS_PER_KEY} "
+            "attempts -- counted as failures, not resent"
+        )
     return [Scored(r, cache[pair_key(r)]) for r in rows if pair_key(r) in cache]
 
 
@@ -406,6 +453,9 @@ def judge_all(
 #: Rows of data/eval/news_eval_set.jsonl the 2026-09-13 eval used; --compare stops on any
 #: other count before sending a batch (prereg data.rows).
 EXPECTED_EVAL_ROWS = 209
+#: sha256 of that file (prereg amend1 eval_set_hash); --compare stops on any other hash
+#: before sending a batch.
+EVAL_SET_SHA256 = "1c9a3edf5daf5b264d99d7cd34d0b841541692f9775deed5266a64a97fcfc09f"  # pragma: allowlist secret
 
 #: claude-haiku-5-5 Batch prices, USD per million tokens (standard $0.10 in / $0.50 out,
 #: Batch 50 % off; 5-minute cache write 1.25x, cache read 0.1x of input). Source: Anthropic
@@ -417,16 +467,22 @@ BATCH_USD_PER_MTOK = {
     "output_tokens": 0.25,
 }
 
-#: Adoption thresholds, copied from prereg adoption_rule (A0-A4).
+#: Adoption thresholds: prereg adoption_rule (A0-A4) as amended by amend1 (A3 floor, A5).
+#: A unit test keeps them equal to amend1's ``constants``.
 V5_SCHEMA_MARGIN = 0.02
 V5_BUY_MARGIN = 0.03
 V5_BUY_FLOOR = 0.90
 V5_SIGN_MARGIN = 0.03
 V5_SIGN_FLOOR = 0.85
 V5_SUBJECT_MARGIN = 0.05
+V5_SUBJECT_FLOOR = 0.85
 V5_BUY_RATE_DIFF = 0.05
 V5_MEAN_SCORE_DIFF = 0.05
 V5_SPEARMAN_MARGIN = 0.05
+#: A5: surprise orders live entries (auto_trader.rank_batch), so on pairs BUY in both arms
+#: surprise must agree about as well as the retest does, and its mean must not drift.
+V5_SURPRISE_MARGIN = 0.05
+V5_SURPRISE_MEAN_DIFF = 0.1
 
 
 def valid_features(judgments: dict[str, dict]) -> dict[str, ArticleFeatures]:
@@ -463,8 +519,25 @@ def agreement(
     def share(same: Callable[[ArticleFeatures, ArticleFeatures], bool]) -> float:
         return sum(same(a, b) for a, b in pairs) / len(pairs) if pairs else float("nan")
 
+    # A5 (amend1): surprise on pairs BUY in both variants -- the order live enters them in.
+    buy_both = [(a, b) for a, b in pairs if _is_buy(a) and _is_buy(b)]
+    surprise_agree_buy = surprise_mean_diff_buy = float("nan")
+    if buy_both:
+        surprise_agree_buy = sum(a.surprise == b.surprise for a, b in buy_both) / len(buy_both)
+        # other minus base, on the same pairs
+        surprise_mean_diff_buy = st.mean(b.surprise for _, b in buy_both) - st.mean(
+            a.surprise for a, _ in buy_both
+        )
     return {
         "n": len(pairs),
+        "n_buy_both": len(buy_both),
+        "surprise_agree_buy": surprise_agree_buy,
+        "surprise_mean_diff_buy": surprise_mean_diff_buy,
+        # report only (amend1): pairs only one side would buy
+        "buy_discordant": {
+            "base_only": sum(_is_buy(a) and not _is_buy(b) for a, b in pairs),
+            "other_only": sum(_is_buy(b) and not _is_buy(a) for a, b in pairs),
+        },
         "buy_agree": share(lambda a, b: _is_buy(a) == _is_buy(b)),
         "sign_agree": share(lambda a, b: _sign(a.score()) == _sign(b.score())),
         "label_agree": share(lambda a, b: a.to_sentiment().label == b.to_sentiment().label),
@@ -495,10 +568,51 @@ def distribution(features: dict[str, ArticleFeatures], keys: list[str]) -> dict[
     }
 
 
+def first_batch_fail_rate(rows: list[dict], variant: str, model: str) -> float:
+    """Share of pairs whose FIRST batch gave no judgment passing parse_features (amend1 A0).
+
+    The first batch of a pair is the first ledger ``created`` row holding its key. It
+    succeeded only if the cached judgment came from that batch (``batch_id``) and parses;
+    an API failure, an answer without JSON, a value-range violation, or a judgment that
+    only a resend produced all count as first-batch failures.
+    """
+    keys = [pair_key(r) for r in rows]
+    if not keys:
+        return float("nan")
+    first = {key: ids[0] for key, ids in ledger_attempts(ledger_path(variant, model)).items()}
+    judgments, origin = read_cache(cache_path(variant, model))
+    passed = valid_features({k: judgments[k] for k in keys if k in judgments})
+    ok = sum(
+        1 for k in keys if k in passed and origin.get(k) is not None and origin[k] == first.get(k)
+    )
+    return 1 - ok / len(keys)
+
+
+def foreign_cache_keys(variant: str, model: str) -> list[str]:
+    """Cached pairs this variant's batch ledger does not account for (amend1 fresh_arms).
+
+    A row without ``batch_id`` (older code) or with a batch id the ledger never created
+    comes from another run; --compare refuses to mix it in.
+    """
+    judgments, origin = read_cache(cache_path(variant, model))
+    known = {b for ids in ledger_attempts(ledger_path(variant, model)).values() for b in ids}
+    return [k for k in judgments if origin.get(k) not in known]
+
+
 def compare_variants(
-    rows: list[dict], judged: dict[str, dict[str, dict]], base: str, retest: str, candidate: str
+    rows: list[dict],
+    judged: dict[str, dict[str, dict]],
+    base: str,
+    retest: str,
+    candidate: str,
+    *,
+    first_fail_rates: dict[str, float],
 ) -> dict[str, Any]:
-    """Prereg comparison: schema failures, distributions and pairwise agreement."""
+    """Prereg comparison: schema failures, distributions and pairwise agreement.
+
+    ``first_fail_rates`` (per arm, from :func:`first_batch_fail_rate`) is what A0
+    judges (amend1); ``schema_fail_rate`` is the final rate after resends, reported only.
+    """
     keys = [pair_key(r) for r in rows]
     arms = (base, retest, candidate)
     feats = {v: valid_features(judged.get(v, {})) for v in arms}
@@ -507,6 +621,7 @@ def compare_variants(
         "arms": {"base": base, "retest": retest, "candidate": candidate},
         "n_rows": len(keys),
         "n_valid": len(common),
+        "first_batch_fail_rate": {v: first_fail_rates[v] for v in arms},
         "schema_fail_rate": {
             v: 1 - sum(k in feats[v] for k in keys) / len(keys) if keys else float("nan")
             for v in arms
@@ -549,14 +664,15 @@ def usage_summary(path: Path) -> dict[str, Any]:
 
 
 def prompt_v5_verdict(report_: dict[str, Any], candidate_usage: dict[str, Any]) -> dict[str, Any]:
-    """The prereg adoption rule: eligible / rejected / on_hold, with every check.
+    """The prereg adoption rule (as amended by amend1): eligible / rejected / on_hold.
 
-    eligible = A0-A4 and C1 pass (채택 자격); rejected = an A check fails (기각);
-    on_hold = every A passes but C1 (cache hit) fails (보류).
+    eligible = A0-A5 and C1 pass (채택 자격); rejected = an A check fails (기각);
+    on_hold = every A passes but C1 (cache hit) fails (보류). A0 judges first-batch
+    failure rates; A5 fails when either arm pair has no pair BUY on both sides.
     """
     arms = report_["arms"]
     base, retest, cand = arms["base"], arms["retest"], arms["candidate"]
-    fail = report_["schema_fail_rate"]
+    fail = report_["first_batch_fail_rate"]
     dist = report_["distribution"]
     new = report_["pairs"]["candidate~base"]
     floor = report_["pairs"]["retest~base"]
@@ -568,12 +684,21 @@ def prompt_v5_verdict(report_: dict[str, Any], candidate_usage: dict[str, Any]) 
         mean_gap = abs(dist[cand]["mean"] - dist[base]["mean"])
         rho_ok = new["spearman"] >= floor["spearman"] - V5_SPEARMAN_MARGIN
         dist_ok = buy_rate_gap <= V5_BUY_RATE_DIFF and mean_gap <= V5_MEAN_SCORE_DIFF and rho_ok
+    subject_ok = new["subject_agree"] >= max(
+        floor["subject_agree"] - V5_SUBJECT_MARGIN, V5_SUBJECT_FLOOR
+    )
+    # NaN (no pair BUY on both sides) compares False, so A5 fails when it cannot be checked.
+    surprise_ok = (
+        new["surprise_agree_buy"] >= floor["surprise_agree_buy"] - V5_SURPRISE_MARGIN
+        and abs(new["surprise_mean_diff_buy"]) <= V5_SURPRISE_MEAN_DIFF
+    )
     checks = {
         "A0_schema": fail[cand] <= max(fail[base], fail[retest]) + V5_SCHEMA_MARGIN,
         "A1_buy": buy_ok,
         "A2_sign": sign_ok,
-        "A3_subject": new["subject_agree"] >= floor["subject_agree"] - V5_SUBJECT_MARGIN,
+        "A3_subject": subject_ok,
         "A4_distribution": dist_ok,
+        "A5_surprise": surprise_ok,
         "C1_cache": candidate_usage.get("n_cache_read", 0) >= 1,
     }
     a_pass = all(ok for name, ok in checks.items() if name.startswith("A"))
@@ -596,7 +721,18 @@ def run_compare(rows: list[dict], arms: list[str], model: str) -> None:
             "stop and ask (prompt v5 prereg data.rows); nothing was sent"
         )
     digest = hashlib.sha256(EVAL_SET.read_bytes()).hexdigest()
+    if digest != EVAL_SET_SHA256:
+        raise SystemExit(
+            f"{EVAL_SET} sha256={digest}, prereg amend1 pins {EVAL_SET_SHA256} -- "
+            "stop and ask (prompt v5 prereg amend1 eval_set_hash); nothing was sent"
+        )
     print(f"eval set {EVAL_SET} rows={len(rows)} sha256={digest}")
+    foreign = {v: n for v in arms if (n := len(foreign_cache_keys(v, model)))}
+    if foreign:
+        raise SystemExit(
+            f"cache rows not produced by this run's batch ledgers: {foreign} -- every arm is "
+            "judged fresh (prompt v5 prereg amend1 fresh_arms); nothing was sent"
+        )
     judged: dict[str, dict[str, dict]] = {}
     for variant in arms:
         scored = judge_all(rows, variant, model)
@@ -606,7 +742,8 @@ def run_compare(rows: list[dict], arms: list[str], model: str) -> None:
         print("some batches are still running -- rerun the same command to collect them")
         return
     base, retest, candidate = arms
-    result = compare_variants(rows, judged, base, retest, candidate)
+    first_fail = {v: first_batch_fail_rate(rows, v, model) for v in arms}
+    result = compare_variants(rows, judged, base, retest, candidate, first_fail_rates=first_fail)
     usage = {v: usage_summary(usage_path(v, model)) for v in arms}
     verdict = prompt_v5_verdict(result, usage[candidate])
     out = {"report": result, "usage": usage, "verdict": verdict}

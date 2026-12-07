@@ -89,8 +89,8 @@ uv run mypy src            # application·infrastructure·interfaces 는 pyproje
 - 프롬프트 캐싱 의무 — 고정 지시문은 `cache_control` 붙은 `system` 으로, 건마다 다른 부분(기사·종목·이력)만 user 로. 지시문을 기사 뒤에 두지 않는다. 걸렸는지는 `usage.cache_read_input_tokens` 로 확인(5.5 최소 접두 512토큰).
   - 알려진 예외(#24): 데몬이 쓰는 운영 v2 프롬프트(`build_prompt`)는 이 규칙을 어긴다 — system 이 약 200자라 512토큰에
     못 미치고 필드 정의가 user 의 기사 뒤에 있어 캐시가 걸리지 않는다. v2 는 측정·운영된 판이라 그 자리에서 고치지 않는다.
-    규칙을 지키는 `build_prompt_v5` 가 사전등록(`docs/research/frozen/2026-12-08-prompt-v5-prereg.json`)대로 평가·채택되고
-    `replay_parity.py` 확인과 사용자 승인을 거쳐 데몬이 v5 로 바뀔 때까지 이 예외가 유지된다. 새 판정 코드는 v2 를 본뜨지 않는다.
+    규칙을 지키는 `build_prompt_v5` 가 사전등록(`docs/research/frozen/2026-12-08-prompt-v5-prereg.json`, 정정 `-amend1`)대로 평가·채택되고
+    amend1 `live_switch`(replay_parity --paper·종이 데몬 스모크·전진 게이트 amend)와 사용자 승인을 거쳐 데몬이 v5 로 바뀔 때까지 이 예외가 유지된다. 새 판정 코드는 v2 를 본뜨지 않는다.
 - Batch API 의무 — 재판정·프롬프트 평가(`scripts/eval/eval_news_prompts.py`)·새 판정기를 동기 `messages.create` 루프로 만들지 않는다.
   공용 헬퍼는 `infrastructure/external/anthropic_batch.run_message_batch`(같은 `request_payload`, 배치 원장으로 재실행 이어받기, create 재시도 없음).
   장중 데몬처럼 지연이 문제면 먼저 묻는다.

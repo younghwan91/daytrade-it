@@ -14,9 +14,13 @@ Changes from the scalp-it port (`v1`), each backed by that eval:
 - `subject` (main/partial/mention): Toss tags every company an article
   touches. On the dev split, `mention` pairs had ~0 excess return vs +2.2%
   for `main`; they score 0.
-- `reports_price_move` and `surprise` are recorded but NOT used in the
-  score -- dropping price-move reports hurt on dev, and surprise changed
-  nothing. Kept for later analysis.
+- `reports_price_move` and `surprise` are NOT used in the score --
+  dropping price-move reports hurt on dev, and surprise changed nothing as
+  a score term. `surprise` DOES decide live entry order: when one poll
+  yields several signals, `auto_trader.rank_batch` (and the replay in
+  `application/replay/day_replay.py`) enters them by (-surprise, -score),
+  so the highest-surprise names take the slots first.
+  `reports_price_move` is recorded for later analysis.
 - A direct "how will it trade" prompt (v3) scored worse than the
   all-articles baseline, so judgment stays in code, not in the prompt.
 
@@ -116,7 +120,8 @@ class ArticleFeatures:
         persistence: ``one_off``/``multi_quarter``/``structural``.
         specificity: 0-3, how concrete the material is.
         freshness: ``repeat``/``follow_up``/``new``.
-        surprise: 0-2. Recorded only; not used in ``score()``.
+        surprise: 0-2. Not used in ``score()``; orders same-poll entries
+            (``auto_trader.rank_batch``: surprise desc, then score desc).
         sentiment_direction: -1, 0 or 1 for the company's business.
         sentiment_strength: 0-3.
         scale_vs_size: ``unknown``/``small``/``medium``/``large`` relative to the company.
@@ -384,8 +389,9 @@ def build_prompt(
 # and sends only the stock and the article as user. The text is frozen in
 # docs/research/frozen/2026-12-08-prompt-v5-prereg.json (`design.system_lines`,
 # `design.user_template_lines`); a unit test keeps the two identical. Nothing in
-# the live path calls `build_prompt_v5` until the prereg's adoption rule,
-# `replay_parity.py` and the user's approval say so.
+# the live path calls `build_prompt_v5` until the prereg's adoption rule, the
+# live-switch conditions of its amend1 (replay_parity --paper, a paper-daemon
+# smoke, a forward-gate amend) and the user's approval say so.
 
 #: Prompt-version tag of v5 (``PROMPT_VERSION`` stays ``"v2"`` for the daemon).
 PROMPT_VERSION_V5 = "v5"

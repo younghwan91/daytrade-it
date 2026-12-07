@@ -17,6 +17,7 @@ from daytrade_it.infrastructure.external.anthropic_batch import (
     BatchRequest,
     BatchSubmitError,
     batch_request_body,
+    ledger_attempts,
     run_message_batch,
 )
 from daytrade_it.infrastructure.external.anthropic_client import (
@@ -311,3 +312,30 @@ def test_succeeded_items_carry_the_usage_counts(tmp_path: Path) -> None:
     assert sink.by_key["bare"].usage is None
     assert sink.by_key["bad"].usage is None
     assert sink.by_key["bad"].text is None
+
+
+def test_ledger_attempts_lists_every_batch_a_key_was_sent_in(tmp_path: Path) -> None:
+    """Prompt v5 amend1: resends are capped by counting the ledger's created rows."""
+    ledger = tmp_path / "l.jsonl"
+    assert ledger_attempts(ledger) == {}
+
+    def answer(entry: dict[str, Any]) -> dict[str, Any]:
+        user = entry["params"]["messages"][0]["content"]
+        if user.endswith("bad"):
+            return {"type": "errored", "error": {"type": "error", "error": {"type": "x"}}}
+        return succeeded("{}")
+
+    server = FakeBatchServer(answer)
+    for keys in (("ok", "bad"), ("bad",)):
+        run_message_batch(
+            _requests(*keys),
+            ledger_path=ledger,
+            on_results=_Sink(),
+            api=server.api(),
+            sleep=FakeTime().sleep,
+        )
+
+    assert ledger_attempts(ledger) == {
+        "ok": ["msgbatch_1"],
+        "bad": ["msgbatch_1", "msgbatch_2"],
+    }
