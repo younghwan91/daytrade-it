@@ -796,3 +796,72 @@ def test_one_failing_article_does_not_drop_the_batch_or_its_entries(
     assert failed == {"article_id": "bad"}
     assert tmp_path / "live_STOP" == tools._KILL_SWITCH_PATH
     assert tools._DART_DB_PATH == news_signal_poller.DART_DB_PATH
+
+
+@pytest.mark.parametrize("unseen", [False, True])
+async def test_article_detail_is_fetched_only_when_a_pair_is_unseen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unseen: bool
+) -> None:
+    """#26: a restart re-polls judged articles; if every known pair is already in today's
+    judgment log, `process_pair` would skip them all -- so the body is not fetched or
+    archived again. One unseen pair keeps the old path."""
+    import news_signal_poller
+    from news_signal_poller import judgment_key, process_article
+
+    from daytrade_it.domain.entities.news import NewsArticle
+    from daytrade_it.domain.value_objects import Ticker
+    from daytrade_it.infrastructure.brokers.base import KST
+    from daytrade_it.infrastructure.external.quant_airflow_db_client import StockInfo
+
+    fetched: list[str] = []
+
+    async def fake_fetch(http: object, url: str) -> dict:
+        fetched.append(url)
+        return {"body": "full"}
+
+    paired: list[tuple[str, str | None]] = []
+
+    async def fake_pair(article, ticker, stock, **kw):  # noqa: ANN001, ANN202
+        paired.append((ticker.value, kw["full_body_text"]))
+
+    monkeypatch.setattr(news_signal_poller, "fetch_article_detail", fake_fetch)
+    monkeypatch.setattr(news_signal_poller, "extract_full_body", lambda detail: detail["body"])
+    monkeypatch.setattr(news_signal_poller, "process_pair", fake_pair)
+    monkeypatch.setattr(news_signal_poller, "DETAIL_ARCHIVE_DIR", tmp_path / "toss_detail")
+
+    a, b = Ticker(value="005930"), Ticker(value="000660")
+    article = NewsArticle(
+        title="삼성전자·SK하이닉스 공급계약",
+        content="본문",
+        source="toss",
+        url="https://example.com/a",
+        published_at=dt.datetime.now(KST),
+        tickers=[a, b, Ticker(value="999999")],  # 999999: not in the stock master
+    )
+    stocks = {
+        "005930": StockInfo(code="005930", name="삼성전자", market="KOSPI"),
+        "000660": StockInfo(code="000660", name="SK하이닉스", market="KOSPI"),
+    }
+    judgments = JudgmentLog(tmp_path / "judgments", dt.datetime.now(KST).date())
+    judgments.append(judgment_key(article, a), {"v2": None, "v4_shadow": None})
+    if not unseen:
+        judgments.append(judgment_key(article, b), {"v2": None, "v4_shadow": None})
+
+    await process_article(
+        article,
+        stocks,
+        dt.datetime.now(KST) - dt.timedelta(hours=1),
+        dt.datetime.now(KST) + dt.timedelta(hours=1),
+        http=object(),
+        judgments=judgments,
+    )
+
+    archived = sorted((tmp_path / "toss_detail").rglob("*.json"))
+    if unseen:
+        assert fetched == ["https://example.com/a"]
+        assert [p.name for p in archived] == [f"{article.id}.json"]
+        assert paired == [("005930", "full"), ("000660", "full")]
+    else:
+        assert fetched == []
+        assert archived == []
+        assert paired == []
