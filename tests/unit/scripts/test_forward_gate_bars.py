@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts" / "eval"))
 
-from forward_gate import Bars, gate_since  # noqa: E402
+from forward_gate import Bars, LedgerFile, bar_keys, gate_since  # noqa: E402
 
 from daytrade_it.infrastructure.external.anthropic_client import SIGNAL_THRESHOLD
 
@@ -108,6 +108,15 @@ def test_prefetch_falls_back_to_per_pair_when_the_db_spells_codes_differently() 
     assert bars.day("005930", D1) == PerPairBars(FakeCursor(TABLE)).day("005930", D1)
 
 
+def test_prefetch_leaves_codes_with_null_bars_to_the_per_pair_path() -> None:
+    """A NULL open/close must not stop the gate on a key the old path never read."""
+    table = [*TABLE, ("NULLBAR", dt.datetime.combine(D1, dt.time(9, 30)), None, 100)]
+    bars = Bars(FakeCursor(table))
+    bars.prefetch(D1, (*CODES, "NULLBAR"))
+    assert ("NULLBAR", D1) not in bars.cache
+    assert bars.day("005930", D1) == PerPairBars(FakeCursor(TABLE)).day("005930", D1)
+
+
 def _row(day: dt.date, hms: str, event: str, **kw: str) -> dict:
     return {"ts": f"{day.isoformat()}T{hms}+09:00", "event": event, **kw}
 
@@ -174,3 +183,17 @@ def test_gate_report_is_unchanged_and_queries_scale_with_dates(tmp_path: Path) -
     # The regular-close segment reuses the same Bars: everything is already cached.
     _report(batched, tmp_path)
     assert len(batched.cur.executes) == 3
+
+
+def test_bar_keys_skips_non_string_tickers(tmp_path: Path) -> None:
+    """A null or int ticker in a hand-edited ledger must not reach `sorted`/`any(%s)`."""
+    ledger = tmp_path / "auto_trader_paper" / f"{D1.isoformat()}.jsonl"
+    rows = _trade(D1, "005930", 1, "1000")
+    rows.append(_row(D1, "15:00:00", "exit_submitted", order_id="P000009", limit="1"))
+    rows[-1]["ticker"] = None
+    rows.append({**rows[-1], "ticker": 5930})
+    _write(ledger, rows)
+    _write(tmp_path / "news_judgments_paper" / f"{D1.isoformat()}.jsonl", [_judged(D1, "000660")])
+    keys = bar_keys([LedgerFile(day=D1, kind="paper", path=ledger)], tmp_path)
+    assert all(isinstance(c, str) for codes in keys.values() for c in codes)
+    assert "005930" in keys[D1]

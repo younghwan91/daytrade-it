@@ -113,6 +113,8 @@ class Bars:
 
         DB 가 요청하지 않은 종목 문자열을 돌려주면(예: 공백을 채운 code) 아무것도 담지 않는다 --
         그 날짜는 `day` 가 예전처럼 종목별로 조회한다.
+        open·close 가 NULL 인 봉이 있는 종목도 담지 않는다 -- 예전 경로가 그 키를 실제로 읽을
+        때만 같은 지점에서 실패하도록, 미리 읽기가 게이트를 새로 멈추지 않게 한다.
         """
         todo = sorted({c for c in codes if (c, day) not in self.cache})
         if not todo:
@@ -123,12 +125,17 @@ class Bars:
             (todo, day, day + dt.timedelta(days=1)),
         )
         got: dict[str, list] = {c: [] for c in todo}
+        unreadable: set[str] = set()
         for code, ts, open_, close in self.cur.fetchall():
             if code not in got:
                 return
+            if open_ is None or close is None:
+                unreadable.add(code)
+                continue
             got[code].append((ts, float(open_), float(close)))
         for code, rows in got.items():
-            self.cache[(code, day)] = rows
+            if code not in unreadable:
+                self.cache[(code, day)] = rows
 
     def day(self, code: str, day: dt.date):
         k = (code, day)
@@ -262,7 +269,8 @@ def bar_keys(files: list[LedgerFile], data_dir: Path) -> dict[dt.date, set[str]]
                 continue
             try:
                 exit_day = dt.datetime.fromisoformat(e["ts"]).replace(tzinfo=None).date()
-                keys.setdefault(exit_day, set()).add(e["ticker"])
+                if isinstance(e["ticker"], str):
+                    keys.setdefault(exit_day, set()).add(e["ticker"])
             except (KeyError, TypeError, ValueError):
                 continue
     for f in files:
@@ -273,6 +281,8 @@ def bar_keys(files: list[LedgerFile], data_dir: Path) -> dict[dt.date, set[str]]
             try:
                 jt = control_judged_at(j)
                 if jt is None:
+                    continue
+                if not isinstance(j["ticker"], str):
                     continue
                 keys[f.day].add(j["ticker"])
                 keys.setdefault(jt.date(), set()).add(j["ticker"])
