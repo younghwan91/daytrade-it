@@ -73,7 +73,7 @@
 | `application/research` | `forward_gate`(G1–G7 순수 함수) | 15:50 크론 |
 | `application/handlers` | `backtest`(core `run_replay`) | MCP `backtest`·nightly |
 | `infrastructure/brokers` | `BrokerInterface`+DTO(`base.py`), `KiwoomBroker`, `CorePaperBroker`, `SimBroker`(리플레이), `PaperBroker`(레거시), `factory` | 예 |
-| `infrastructure/external` | `anthropic_client`, `toss_news_client`, `quant_airflow_db_client`, `dart_disclosure_db`(재수출); 레거시 `dart_client`·`openai_client`·`prompts` | 앞 4개 |
+| `infrastructure/external` | `anthropic_client`, `toss_news_client`, `quant_airflow_db_client`, `dart_disclosure_db`(재수출); 연구용 `anthropic_batch`(Message Batches 제출·폴링·원장); 레거시 `dart_client`·`openai_client`·`prompts` | 앞 4개 |
 | `infrastructure/persistence` | SQLAlchemy async 모델(5 테이블), 저장소, `UnitOfWork`, `DatabaseManager` | `trading_signals` 만 |
 | `interfaces/mcp` | `tools.py`(도구 12개, `execute_trade` 가 라이브 주문 게이트), `mcp_server.py`(JSON-RPC stdio) | `execute_trade` 만 |
 | `interfaces/api` | FastAPI 앱·라우터(본문 TODO) | 아니오 |
