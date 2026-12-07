@@ -815,7 +815,7 @@ async def test_article_detail_is_fetched_only_when_a_pair_is_unseen(
 
     fetched: list[str] = []
 
-    async def fake_fetch(http: object, url: str) -> dict:
+    async def fake_fetch(scraper: object, url: str) -> dict:
         fetched.append(url)
         return {"body": "full"}
 
@@ -852,7 +852,7 @@ async def test_article_detail_is_fetched_only_when_a_pair_is_unseen(
         stocks,
         dt.datetime.now(KST) - dt.timedelta(hours=1),
         dt.datetime.now(KST) + dt.timedelta(hours=1),
-        http=object(),
+        toss_detail=object(),
         judgments=judgments,
     )
 
