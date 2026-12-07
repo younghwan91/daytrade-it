@@ -39,6 +39,14 @@ it carries one (`limits`, `cash`, `git_sha`; AutoTrader writes them from
 starts with the deposit live saw. Older days fall back to the hand-kept
 `LIVE_CONFIGS` table; a day with neither fails loudly.
 
+Paper ledger (#25): since 2026-09-17 the cron daemon runs `--execute --paper` and
+writes `data/auto_trader_paper/`. `--paper` compares against that ledger and the
+daemon's own log (`data/news_signal_daemon.log`) instead of the live ledger
+`data/auto_trader/` and the 09-15 log copy; `--ledger-dir` / `--live-log` override
+either path. With `--paper` a difference that follows from which buys *filled*
+(CorePaperBroker vs SimBroker fill rules, see `PAPER_FILL`) gets its own class
+`paper_fill`, reported apart from the logic classes; without it nothing changes.
+
 Runs on simnode only (`require_backtest_host`, user directive 2026-09-13).
 """
 
@@ -85,6 +93,9 @@ from daytrade_it.shared.runtime_host import require_backtest_host
 
 EVENTS = Path("data/eval/replay_events")
 LIVE_LEDGER = Path("data/auto_trader")
+#: `news_signal_poller.py --execute --paper` (PAPER_LEDGER_DIR there) -- the cron daemon's
+#: ledger since 2026-09-17.
+PAPER_LEDGER = Path("data/auto_trader_paper")
 #: scalp-it's dart.db; simnode's copy may lag trader's (pass --dart).
 DART = Path("../scalp-it/data/dart.db")
 WORK = Path("data/eval/replay_work")
@@ -101,6 +112,9 @@ PREV_CLOSE_LOOKBACK = dt.timedelta(days=LOOKBACK_DAYS)
 MANAGE_TICK = dt.timedelta(seconds=30)
 #: Copy of trader's data/news_signal_daemon.log (the live daemon's JSON log).
 LIVE_LOG = Path("data/eval/news_signal_daemon_trader_0915.log")
+#: The cron daemon's own JSON log on simnode: deploy/crontab.simnode appends
+#: scripts/news_signal_daemon.sh's output here, in paper mode as in live mode.
+PAPER_LOG = Path("data/news_signal_daemon.log")
 INTRA = "intra_minute_price"
 #: Ruling R11: live's implied prev close differs from today's kr_quant close by
 #: more than this, so the no-chase filter saw a different close. Not an engine
@@ -111,6 +125,30 @@ VINTAGE_TOL = Decimal("0.001")
 #: freeing a concurrent-position slot.
 KNOCK_ON = "knock_on"
 PASSING_CLASSES = {INTRA, VINTAGE, KNOCK_ON}
+#: Paper ledger only (`--paper`): a difference that follows from which buys *filled*,
+#: not from what AutoTrader decided or submitted. The paper daemon's `CorePaperBroker`
+#: and the replay's `SimBroker` fill the same limit order by different rules:
+#:
+#: - CorePaperBroker = krx-quant-core `PaperBroker(fill_basis="through", latency_sec=0)`
+#:   on real quotes. Nothing fills at placement (`place_order` feeds no quote; the limit
+#:   is first rounded down to a KOSPI tick, like KiwoomBroker). A resting order is judged
+#:   only on the real quote snapshots taken when AutoTrader quotes the ticker or polls
+#:   the order (`get_quote`, `get_order_status`, `get_positions`): a BUY fills at the ask
+#:   when 0 < ask <= limit, else at the limit when the last trade is strictly below it
+#:   ("through"); a SELL at the bid when bid >= limit, else at the limit when last is
+#:   strictly above it. All or nothing (no partial fills), no cash check, no price-limit
+#:   lock rule.
+#: - SimBroker on recorded minute bars. A BUY whose limit >= the quote (this minute's
+#:   open as ask) fills at once at that ask; otherwise it rests and fills on the first
+#:   completed bar whose low <= limit ("touch") at min(limit, open), unless that bar is
+#:   locked at the upper limit or the fill exceeds the running cash. A SELL mirrors it
+#:   (bid = open - 1 tick; high >= limit, at max(limit, open); not when locked down).
+#:
+#: So an entry placed at the ask can fill on one side and be TTL-cancelled unfilled on
+#: the other; the side without the share then has no add-on and no exit, and its slot
+#: is free for a later entry the other side is cap-skipped on.
+PAPER_FILL = "paper_fill"
+CONCURRENT_CAP = "concurrent position cap reached"
 MAX_FILL_DEV = 0.005
 
 #: Fallback for ledgers written before the baseline row carried `limits`
@@ -658,7 +696,7 @@ def _slot_changed(sim: dict, live: dict) -> bool:
     return (sim["outcome"] == "entered") != (live["outcome"] == "entered")
 
 
-CAP_REASONS = {"concurrent position cap reached", "daily entry cap reached"}
+CAP_REASONS = {CONCURRENT_CAP, "daily entry cap reached"}
 
 
 def _cap_skipped_side(sim: dict, live: dict) -> str | None:
@@ -734,6 +772,99 @@ def _decision_row(t: str, at: dt.datetime, live: str, sim: str, cls: str, note: 
     }
 
 
+def passing_classes(paper: bool) -> set[str]:
+    """Classes that do not fail the day: `PAPER_FILL` joins them only for a paper ledger."""
+    return PASSING_CLASSES | {PAPER_FILL} if paper else PASSING_CLASSES
+
+
+def _paper_filled_buys(ledger: list[dict], t: str, role: str | None = None) -> int:
+    """Shares the paper ledger's `fill` rows bought in `t` (one role, or all buys).
+
+    CorePaperBroker reports a filled order with its price, so AutoTrader writes a `fill`
+    row for every paper buy that filled (`_record_fill_if_done`).
+    """
+    return sum(
+        int(r.get("quantity", 0))
+        for r in ledger
+        if r.get("event") == "fill"
+        and r.get("side") == "BUY"
+        and r.get("ticker") == t
+        and (role is None or r.get("role") == role)
+    )
+
+
+def _sim_filled_buys(fills: list[dict], t: str) -> int:
+    """Shares SimBroker bought in `t`, from its own `fills`.
+
+    The sim ledger has no `fill` rows: SimBroker drops a filled order from its open
+    book, so AutoTrader's status poll sees `OrderNotFoundError` and resolves it as gone.
+    """
+    return sum(int(f["qty"]) for f in fills if f["side"] == "buy" and f["ticker"] == t)
+
+
+def paper_fill_roots(
+    live_ledger: list[dict], sim_ledger: list[dict], sim_fills: list[dict]
+) -> list[tuple[dt.datetime, str, str, str]]:
+    """Slot roots from entries submitted on both sides but filled on one side only.
+
+    `AutoTrader._open_position_count` counts pending entries and held shares. While
+    both entries rest they hold a slot on both sides; once the unfilled side's entry is
+    cancelled (TTL, `entry_cancelled` with nothing filled) its slot is free, and the
+    filled side keeps holding one until its exit.
+
+    Returns:
+        (unfilled side's cancel time, ticker, PAPER_FILL, side that filled), by time.
+    """
+    out = []
+    submitted = {
+        side: {r.get("ticker") for r in ledger if r.get("event") == "entry_submitted"}
+        for side, ledger in (("live", live_ledger), ("sim", sim_ledger))
+    }
+    for t in sorted(submitted["live"] & submitted["sim"]):
+        live_filled = _paper_filled_buys(live_ledger, t, "entry") > 0
+        sim_filled = _sim_filled_buys(sim_fills, t) > 0
+        if live_filled == sim_filled:
+            continue
+        side, unfilled = ("live", sim_ledger) if live_filled else ("sim", live_ledger)
+        cancel = next(
+            (
+                r
+                for r in unfilled
+                if r.get("event") == "entry_cancelled"
+                and r.get("ticker") == t
+                and r.get("ts")
+                and int(r.get("filled", 0)) == 0
+            ),
+            None,
+        )
+        if cancel is not None:
+            out.append((_kst(cancel["ts"]), t, PAPER_FILL, side))
+    return sorted(out)
+
+
+def _paper_add_on_note(
+    t: str,
+    live_ledger: list[dict],
+    sim_fills: list[dict],
+    s_live: dict[str, dict[str, int]],
+    s_sim: dict[str, dict[str, int]],
+) -> str | None:
+    """Why an add-on gap follows a one-sided entry fill, or None if it does not.
+
+    AutoTrader adds on only to a ticker it holds, so the side whose entry never filled
+    places no add-on.
+    """
+    live_filled = _paper_filled_buys(live_ledger, t, "entry") > 0
+    sim_filled = _sim_filled_buys(sim_fills, t) > 0
+    if live_filled == sim_filled:
+        return None
+    unfilled = "sim" if live_filled else "live"
+    short = "live" if s_live["add_on"].get(t, 0) < s_sim["add_on"].get(t, 0) else "sim"
+    if short != unfilled:
+        return None
+    return f"entry filled only on {'live' if live_filled else 'sim'}; no add-on without a share"
+
+
 def divergences(
     pairs: list[tuple[dict, dict | None]],
     live_ledger: list[dict],
@@ -745,6 +876,7 @@ def divergences(
     max_move: Decimal = Decimal("0.03"),
     limits: TradingLimits | None = None,
     unmatched_live: list[dict] | tuple = (),
+    paper: bool = False,
 ) -> list[dict]:
     """Decision- and ticker-level live/replay differences, each classified causally.
 
@@ -759,14 +891,29 @@ def divergences(
       the live and replay entry limits; exit_qty inherits the entry / add-on
       cause only if the exit gap equals the bought (entry + add-on) gap
     - anything else, including live judgments with no replay decision: other
+
+    `paper=True` (live_ledger is the paper daemon's) adds `PAPER_FILL`, which passes:
+
+    - entered vs concurrent-cap-skipped: an entry submitted on both sides but filled
+      only on the cap-skipped side, the other side's entry cancelled unfilled strictly
+      earlier, and that position not exited (`paper_fill_roots`)
+    - add_on: the entry filled only on the side that added on (`_paper_add_on_note`)
+    - exit_qty: each side's exit quantity equals the shares it filled, the filled gap
+      differs from the submitted gap, and any entry / add-on cause passes
+
+    With `paper=False` none of these apply and every class is as above.
     """
     limits = limits or TradingLimits()
+    passing = passing_classes(paper)
     out: list[dict] = []
     items = [(s["decide_at"], s, lv) for s, lv in pairs]
     items += [(lv["at"], None, lv) for lv in unmatched_live]
     items.sort(key=lambda x: x[0])
-    #: (time, ticker, class, side that entered it) of passing slot-changing roots
-    roots: list[tuple[dt.datetime, str, str, str]] = []
+    #: (time, ticker, class, side that entered it) of passing slot-changing roots;
+    #: a paper ledger starts with the one-sided entry fills (side that filled).
+    roots: list[tuple[dt.datetime, str, str, str]] = (
+        paper_fill_roots(live_ledger, sim_ledger, sim_fills) if paper else []
+    )
     decision_cls: dict[str, str] = {}
     for at, sim, live in items:
         if sim is None:
@@ -805,6 +952,7 @@ def divergences(
         elif fl == fs == "pass":
             side = _cap_skipped_side(sim, live)
             ledger = sim_ledger if side == "sim" else live_ledger
+            skip_reason = (sim if side == "sim" else live).get("reason")
             root = (
                 None
                 if side is None
@@ -816,6 +964,7 @@ def divergences(
                         and r[1] != t
                         and r[3] == side
                         and not _exited_by(ledger, r[1], at)
+                        and (r[2] != PAPER_FILL or skip_reason == CONCURRENT_CAP)
                     ),
                     None,
                 )
@@ -828,6 +977,13 @@ def divergences(
                     f"{side} cap-skipped but no earlier intra/vintage root entered on {side} "
                     "and still open",
                 )
+            elif root[2] == PAPER_FILL:
+                cls = PAPER_FILL
+                note = (
+                    f"{side} cap-skipped while holding {root[1]} (entry filled only on {side}; "
+                    f"the other side's entry cancelled unfilled at {root[0].strftime('%H:%M:%S')}, "
+                    "not exited)"
+                )
             else:
                 cls = KNOCK_ON
                 note = (
@@ -837,7 +993,7 @@ def divergences(
         else:
             cls, note = "other", f"filter outcome live {fl} vs replay {fs}"
         out.append(_decision_row(t, at, _outcome_key(live), _outcome_key(sim), cls, note))
-        if cls in PASSING_CLASSES:
+        if cls in passing:
             decision_cls.setdefault(t, cls)
             if cls in (INTRA, VINTAGE) and _slot_changed(sim, live):
                 roots.append((at, t, cls, "sim" if sim["outcome"] == "entered" else "live"))
@@ -876,6 +1032,10 @@ def divergences(
             add_on_cls[t] = cls
             row("add_on", t, "add_on", cls, "follows the entry decision divergence on this ticker")
             continue
+        if paper and (pf := _paper_add_on_note(t, live_ledger, sim_fills, s_live, s_sim)):
+            add_on_cls[t] = PAPER_FILL
+            row("add_on", t, "add_on", PAPER_FILL, pf)
+            continue
         le, se = first(live_ledger, "entry_submitted", t), first(sim_ledger, "entry_submitted", t)
         ev = first(sim_ledger, "add_on_submitted", t) or first(live_ledger, "add_on_submitted", t)
         if limits.add_on_min_gain is None or not (le and se and ev and ev.get("ts")):
@@ -901,6 +1061,31 @@ def divergences(
             for side, summ in (("live", s_live), ("sim", s_sim))
         }
         exit_gap = s_sim["exit"].get(t, 0) - s_live["exit"].get(t, 0)
+        causes = []
+        if t in diff["entry"]:
+            causes.append(("entry decision", decision_cls.get(t, "other")))
+        if t in diff["add_on"]:
+            causes.append(("add-on", add_on_cls.get(t, "other")))
+        if paper:
+            filled = {
+                "live": _paper_filled_buys(live_ledger, t),
+                "sim": _sim_filled_buys(sim_fills, t),
+            }
+            if (
+                filled["live"] == s_live["exit"].get(t, 0)
+                and filled["sim"] == s_sim["exit"].get(t, 0)
+                and filled["sim"] - filled["live"] != held["sim"] - held["live"]
+                and all(c in passing for _, c in causes)
+            ):
+                row(
+                    "exit_qty",
+                    t,
+                    "exit",
+                    PAPER_FILL,
+                    f"exits follow filled buys (live {filled['live']}, sim {filled['sim']}) "
+                    f"of submitted (live {held['live']}, sim {held['sim']})",
+                )
+                continue
         if exit_gap != held["sim"] - held["live"]:
             row(
                 "exit_qty",
@@ -910,11 +1095,6 @@ def divergences(
                 f"exit gap {exit_gap:+d} != bought gap {held['sim'] - held['live']:+d}",
             )
             continue
-        causes = []
-        if t in diff["entry"]:
-            causes.append(("entry decision", decision_cls.get(t, "other")))
-        if t in diff["add_on"]:
-            causes.append(("add-on", add_on_cls.get(t, "other")))
         if not causes:
             row(
                 "exit_qty",
@@ -924,7 +1104,7 @@ def divergences(
                 "exit quantity differs without entry/add-on difference",
             )
             continue
-        ok = all(c in PASSING_CLASSES for _, c in causes)
+        ok = all(c in passing for _, c in causes)
         cls = causes[0][1] if ok else "other"
         row("exit_qty", t, "exit", cls, "follows " + ", ".join(f"{n} ({c})" for n, c in causes))
     for kind, t, limit, price, dev in fill_deviations(live_ledger, sim_fills):
@@ -1146,20 +1326,56 @@ def load_live_ledger(day: dt.date, ledger_dir: Path = LIVE_LEDGER) -> list[dict]
     return [json.loads(line) for line in path.open(encoding="utf-8") if line.strip()]
 
 
-def main() -> None:
-    require_backtest_host()
+def build_parser() -> argparse.ArgumentParser:
+    """The CLI; `--ledger-dir` / `--live-log` default to None, resolved by `ledger_paths`."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", required=True)
     ap.add_argument("--dart", type=Path, default=DART)
-    ap.add_argument("--live-log", type=Path, default=LIVE_LOG)
+    ap.add_argument(
+        "--paper",
+        action="store_true",
+        help=f"compare against the paper daemon ({PAPER_LEDGER}, {PAPER_LOG}) and class "
+        f"fill-rule differences as {PAPER_FILL}",
+    )
+    ap.add_argument(
+        "--ledger-dir",
+        type=Path,
+        default=None,
+        help=f"AutoTrader ledger directory (default {LIVE_LEDGER}; {PAPER_LEDGER} with --paper)",
+    )
+    ap.add_argument(
+        "--live-log",
+        type=Path,
+        default=None,
+        help=f"daemon JSON log (default {LIVE_LOG}; {PAPER_LOG} with --paper)",
+    )
     ap.add_argument("--work-root", type=Path, default=WORK)
-    args = ap.parse_args()
+    return ap
+
+
+def ledger_paths(
+    paper: bool, ledger_dir: Path | None = None, live_log: Path | None = None
+) -> tuple[Path, Path]:
+    """(ledger dir, daemon log) to compare against: explicit paths win, else the mode's."""
+    return (
+        ledger_dir if ledger_dir is not None else PAPER_LEDGER if paper else LIVE_LEDGER,
+        live_log if live_log is not None else PAPER_LOG if paper else LIVE_LOG,
+    )
+
+
+def main() -> None:
+    require_backtest_host()
+    args = build_parser().parse_args()
+    ledger_dir, live_log = ledger_paths(args.paper, args.ledger_dir, args.live_log)
+    passing = passing_classes(args.paper)
+    if args.paper:
+        print(f"paper mode: ledger {ledger_dir}, daemon log {live_log}, class {PAPER_FILL} on")
     _export_quant_airflow_env()
     db = QuantAirflowDBClient()
     stocks = db.get_stock_master()
     ok_all = True
     log_rows = []
-    for line in args.live_log.open(encoding="utf-8"):
+    for line in live_log.open(encoding="utf-8"):
         try:
             log_rows.append(json.loads(line))
         except json.JSONDecodeError:
@@ -1167,7 +1383,7 @@ def main() -> None:
     for d in args.days.split(","):
         day = dt.date.fromisoformat(d)
         events = load_events(EVENTS / f"{day}.jsonl")
-        raw_live = load_live_ledger(day)
+        raw_live = load_live_ledger(day, ledger_dir)
         print(f"== {day}")
         try:
             cfg, cash = live_day_config(day, raw_live)
@@ -1214,14 +1430,14 @@ def main() -> None:
             max_move=no_chase_cap(cfg),
             limits=cfg.limits,
             unmatched_live=unused,
+            paper=args.paper,
         )
         divs += fill_rule_divergences(res.fills, bars)
         divs += exit_divergences(live, res.ledger, res.fills, bars, cfg.limits)
         n_dec = sum(1 for x in divs if x["kind"] == "decision")
-        n_other = sum(1 for x in divs if x["cls"] not in PASSING_CLASSES)
-        by_cls = {
-            c: sum(1 for x in divs if x["cls"] == c) for c in (INTRA, VINTAGE, KNOCK_ON, "other")
-        }
+        n_other = sum(1 for x in divs if x["cls"] not in passing)
+        classes = (INTRA, VINTAGE, KNOCK_ON, *((PAPER_FILL,) if args.paper else ()), "other")
+        by_cls = {c: sum(1 for x in divs if x["cls"] == c) for c in classes}
         ok = n_other == 0 and not res.errors
         ok_all &= ok
         print(
