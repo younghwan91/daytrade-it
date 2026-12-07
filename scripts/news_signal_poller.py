@@ -65,6 +65,7 @@ import asyncio
 import datetime as dt
 import json
 import sys
+import typing
 from dataclasses import asdict
 from pathlib import Path
 
@@ -332,6 +333,19 @@ class JudgmentLog:
         self._keys.add(key)
 
 
+def judgment_key(article: NewsArticle, ticker: Ticker) -> str:
+    """Pair key `<article id>|<ticker>` used by `JudgmentLog`.
+
+    Args:
+        article: The polled article.
+        ticker: One tagged company of the article.
+
+    Returns:
+        The pair key.
+    """
+    return f"{article.id}|{ticker.value}"
+
+
 def session_close_kst(day: dt.date) -> dt.datetime:
     """Signal expiry for a session: `SESSION_CLOSE` (15:20) KST on `day`.
 
@@ -385,7 +399,7 @@ async def process_pair(
             ``enter_batch`` instead of being entered at once.
         paper_seen: Paper-mode in-memory dedup set; None in live mode.
     """
-    pair_key = f"{article.id}|{ticker.value}"
+    pair_key = judgment_key(article, ticker)
     if judgments.seen(pair_key):
         return
 
@@ -628,7 +642,9 @@ async def process_article(
 ) -> None:
     """Judge every known tagged company of a fresh article during the session.
 
-    Fetches and archives the article detail (full body) under `data/toss_detail/` first.
+    Fetches and archives the article detail (full body) under `data/toss_detail/` first,
+    unless every known pair is already in today's `JudgmentLog` (a restart re-polling judged
+    articles): `process_pair` would skip each of them, so the detail is not fetched again.
     Errors from the detail fetch or archive propagate to the poll loop, which logs them.
 
     Args:
@@ -648,6 +664,9 @@ async def process_article(
         return
     known = [(t, stocks[t.value]) for t in article.tickers if t.value in stocks]
     if not known:
+        return
+    judgments = typing.cast(JudgmentLog, deps["judgments"])
+    if all(judgments.seen(judgment_key(article, ticker)) for ticker, _stock in known):
         return
 
     full_body_text: str | None = None
