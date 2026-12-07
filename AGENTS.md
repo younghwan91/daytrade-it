@@ -116,7 +116,7 @@ uv run mypy src            # application·infrastructure·interfaces 는 pyproje
 
 - `docs/research/README.md` — 연구 색인·전진 게이트·데이터 공백·운영 상태. 연구 질문이면 항상 먼저.
 - `docs/research/frozen/` — 사전등록 원본. 판정은 여기 적힌 규칙으로만.
-- `README.md` "What's real vs. still a stub" — 컴포넌트가 실제 배선됐는지 볼 때.
+- `README.md` `## 구성 요소` · `docs/guide.md` — 컴포넌트가 실제 배선됐는지 볼 때.
 - `docs/adr/`, `docs/mcp/README.md` — 구조 결정, MCP 도구.
 - `PLAN.md` (85KB) — gpt-quant-v2 → KRX 이전 8단계 기록. 옛 결정의 이유를 찾을 때만.
 
