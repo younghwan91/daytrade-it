@@ -88,6 +88,7 @@ uv run mypy src            # application·infrastructure·interfaces 는 pyproje
 - 모델은 `claude-haiku-5-5` 만. Haiku 4.5 는 쓰지 않는다(4.5 결과는 `data/legacy/`·quant-airflow DB `legacy` 스키마 보관분).
 - 프롬프트 캐싱 의무 — 고정 지시문은 `cache_control` 붙은 `system` 으로, 건마다 다른 부분(기사·종목·이력)만 user 로. 지시문을 기사 뒤에 두지 않는다. 걸렸는지는 `usage.cache_read_input_tokens` 로 확인(5.5 최소 접두 512토큰).
 - Batch API 의무 — 재판정·프롬프트 평가(`scripts/eval/eval_news_prompts.py`)·새 판정기를 동기 `messages.create` 루프로 만들지 않는다.
+  공용 헬퍼는 `infrastructure/external/anthropic_batch.run_message_batch`(같은 `request_payload`, 배치 원장으로 재실행 이어받기, create 재시도 없음).
   장중 데몬처럼 지연이 문제면 먼저 묻는다.
 - 5.5 는 thinking 기본 켜짐 → `thinking: {type: "disabled"}`, temperature 는 보내지 않는다.
 - 참고 구현: quant-airflow `collectors/news_judge.py`(배치 원장, create 재시도 금지), swing-it `src/swing_it/news/judge.py`.

@@ -19,15 +19,15 @@ Usage:
 
 2026-09-13 평가는 Haiku 4.5(`claude-haiku-4-5-20251001`)로 돌았다. 2026-10-12 부터
 Haiku 5.5 만 쓴다 — 4.5 캐시 파일은 `data/legacy/` 에 보관했다. 요청 모양은 운영
-클라이언트(`anthropic_client.request_payload`)와 같다.
+클라이언트(`anthropic_client.request_payload`)와 같다. 판정은 Message Batches 로 보낸다
+(`anthropic_batch.run_message_batch`, AGENTS.md "Batch API 의무") — 미캐시 건만 한 배치로,
+배치 id 는 캐시 옆 `<variant>__<model>.batches.jsonl` 원장에 남아 재실행이 이어받는다.
 """
 
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
-import os
 import random
 import re
 import statistics as st
@@ -35,10 +35,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-import httpx
 from scipy.stats import spearmanr
 
-from daytrade_it.infrastructure.external.anthropic_client import request_payload, response_text
+from daytrade_it.infrastructure.external.anthropic_batch import (
+    BatchItemResult,
+    BatchRequest,
+    MessageBatchesAPI,
+    run_message_batch,
+)
 
 EVAL_SET = Path("data/eval/news_eval_set.jsonl")
 CACHE_DIR = Path("data/eval/cache")
@@ -267,9 +271,19 @@ class Scored:
     judgment: dict
 
 
-async def judge_all(rows: list[dict], variant: str, model: str) -> list[Scored]:
+def judge_all(
+    rows: list[dict], variant: str, model: str, *, api: MessageBatchesAPI | None = None
+) -> list[Scored] | None:
+    """Judge uncached pairs in one Message Batch; None while a batch is still running.
+
+    The cache file and its row format are unchanged. Batch ids go to a ledger next to it
+    (``<variant>__<model>.batches.jsonl``) so a rerun resumes a running batch instead of
+    paying again. A failed item (API error or unparseable answer) is printed and left
+    uncached; the next run sends it again.
+    """
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache_path = CACHE_DIR / f"{variant}__{model}.jsonl"
+    ledger_path = CACHE_DIR / f"{variant}__{model}.batches.jsonl"
     cache: dict[str, dict] = {}
     if cache_path.exists():
         for line in cache_path.open(encoding="utf-8"):
@@ -277,56 +291,55 @@ async def judge_all(rows: list[dict], variant: str, model: str) -> list[Scored]:
             cache[rec["key"]] = rec["judgment"]
 
     system, user_tpl = PROMPTS[variant]
-    sem = asyncio.Semaphore(6)
     key_of = lambda r: f"{r['article_id']}|{r['ticker']}"  # noqa: E731
 
-    async with httpx.AsyncClient(timeout=60) as client:
+    requests: list[BatchRequest] = []
+    for r in rows:
+        key = key_of(r)
+        if key in cache:
+            continue
+        body = r["summary"] or ""
+        if variant == "v4":
+            body = full_body(r["article_id"]) or body
+        user = user_tpl.format(
+            code=r["ticker"],
+            name=r["name"],
+            market=r["market"],
+            sector=r["sector"] or "-",
+            title=r["title"],
+            body=body,
+            category=r["category"] or "",
+            material_types=MATERIAL_TYPES,
+        )
+        requests.append(BatchRequest(key=key, system=system, user=user))
 
-        async def one(r: dict) -> None:
-            key = key_of(r)
-            if key in cache:
-                return
-            body = r["summary"] or ""
-            if variant == "v4":
-                body = full_body(r["article_id"]) or body
-            user = user_tpl.format(
-                code=r["ticker"],
-                name=r["name"],
-                market=r["market"],
-                sector=r["sector"] or "-",
-                title=r["title"],
-                body=body,
-                category=r["category"] or "",
-                material_types=MATERIAL_TYPES,
-            )
-            async with sem:
-                for attempt in range(3):
-                    try:
-                        resp = await client.post(
-                            "https://api.anthropic.com/v1/messages",
-                            headers={
-                                "x-api-key": os.environ["ANTHROPIC_API_KEY"],
-                                "anthropic-version": "2023-06-01",
-                                "content-type": "application/json",
-                            },
-                            json=request_payload(model, system, user),
-                        )
-                        resp.raise_for_status()
-                        text = response_text(resp.json())
-                        cache[key] = extract_json(text)
-                        with cache_path.open("a", encoding="utf-8") as f:
-                            f.write(
-                                json.dumps({"key": key, "judgment": cache[key]}, ensure_ascii=False)
-                                + "\n"
-                            )
-                        return
-                    except Exception as exc:  # noqa: BLE001
-                        if attempt == 2:
-                            print(f"FAILED {variant} {key}: {exc}")
-                        await asyncio.sleep(2 * (attempt + 1))
+    def store(results: list[BatchItemResult]) -> None:
+        with cache_path.open("a", encoding="utf-8") as f:
+            for res in results:
+                if res.key in cache:
+                    continue
+                if res.text is None:
+                    print(f"FAILED {variant} {res.key}: {res.status} {res.error}")
+                    continue
+                try:
+                    judgment = extract_json(res.text)
+                except (ValueError, IndexError) as exc:
+                    print(f"FAILED {variant} {res.key}: {exc}")
+                    continue
+                cache[res.key] = judgment
+                f.write(
+                    json.dumps({"key": res.key, "judgment": judgment}, ensure_ascii=False) + "\n"
+                )
 
-        await asyncio.gather(*(one(r) for r in rows))
-
+    summary = run_message_batch(
+        requests, ledger_path=ledger_path, on_results=store, model=model, api=api
+    )
+    if summary.in_flight:
+        print(
+            f"[{variant}] {summary.in_flight} item(s) still in a running batch "
+            f"({ledger_path}) -- rerun to collect them"
+        )
+        return None
     return [Scored(r, cache[key_of(r)]) for r in rows if key_of(r) in cache]
 
 
@@ -381,7 +394,9 @@ def main() -> None:
     rows = [json.loads(line) for line in EVAL_SET.open(encoding="utf-8")]
     global DEV_END  # noqa: PLW0603
     for variant in args.variants.split(","):
-        scored = asyncio.run(judge_all(rows, variant, args.model))
+        scored = judge_all(rows, variant, args.model)
+        if scored is None:
+            continue
         print(f"\n[{variant} / {args.model}] judged {len(scored)}/{len(rows)}")
         for label, fn, thr in RULES[variant]:
             if args.show_test:
