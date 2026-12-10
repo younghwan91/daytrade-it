@@ -1350,6 +1350,12 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"daemon JSON log (default {LIVE_LOG}; {PAPER_LOG} with --paper)",
     )
     ap.add_argument("--work-root", type=Path, default=WORK)
+    ap.add_argument(
+        "--events-dir",
+        type=Path,
+        default=EVENTS,
+        help=f"replay events, one DAY.jsonl per day (default {EVENTS})",
+    )
     return ap
 
 
@@ -1382,7 +1388,7 @@ def main() -> None:
             continue
     for d in args.days.split(","):
         day = dt.date.fromisoformat(d)
-        events = load_events(EVENTS / f"{day}.jsonl")
+        events = load_events(args.events_dir / f"{day}.jsonl")
         raw_live = load_live_ledger(day, ledger_dir)
         print(f"== {day}")
         try:

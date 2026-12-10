@@ -20,6 +20,9 @@
   Rows without a `v4_shadow` are excluded (count printed). kr_quant days have
   no v4 judgment and are skipped entirely in v4 mode (task-8: stage-1 prompt
   comparison, v2 vs v4, zero extra LLM cost).
+- `--archive-dir` / `--daemon-log` / `--out-dir`: build from another judgment archive,
+  e.g. the paper daemon's `data/news_judgments_paper/` (issue #25), into another event
+  directory -- stored judgments only, no LLM call.
 Run on trader, then copy `data/eval/replay_events/` (or `_v4/`) to simnode.
 """
 
@@ -268,6 +271,39 @@ def build_kr_quant_events(
     return events
 
 
+def build_archive_events(
+    archive_dir: Path,
+    out_dir: Path,
+    log_path: Path,
+    stocks: dict,
+    *,
+    features: str = "v2",
+) -> tuple[list[dt.date], list[dict]]:
+    """Write one event file per archive day in `archive_dir` from its stored judgments.
+
+    No LLM call: each event carries the judgment the daemon recorded (`v2`, or `v4_shadow`
+    with `features="v4"`). Poll times come from `log_path`.
+
+    Returns:
+        (archive days, every archive row read -- for the kr_quant detect-delay fit)
+    """
+    archive_days = sorted(dt.date.fromisoformat(p.stem) for p in archive_dir.glob("*.jsonl"))
+    all_rows: list[dict] = []
+    for day in archive_days:
+        path = archive_dir / f"{day}.jsonl"
+        rows = [json.loads(line) for line in path.open(encoding="utf-8") if line.strip()]
+        all_rows += rows
+        day_rows = rows
+        if features == "v4":
+            day_rows, excluded = to_v4_rows(rows)
+            if excluded:
+                print(f"{day}: excluded {excluded} pair(s) without a v4_shadow judgment")
+        events = events_from_archive(day_rows, poll_times(day, log_path), stocks)
+        dump_events(out_dir / f"{day}.jsonl", events)
+        print(day, "archive events", len(events))
+    return archive_days, all_rows
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--kr-quant-days", default="")
@@ -285,22 +321,32 @@ def main() -> None:
         "written to data/eval/replay_events_v4/. Rows without a v4_shadow are excluded "
         "(count printed). kr_quant days have no v4 judgment and are skipped in v4 mode.",
     )
+    ap.add_argument(
+        "--archive-dir",
+        type=Path,
+        default=ARCHIVE,
+        help=f"judgment archive to build archive-day events from (default {ARCHIVE}; the paper "
+        "daemon writes data/news_judgments_paper/, issue #25). No LLM call: events reuse the "
+        "stored judgments.",
+    )
+    ap.add_argument(
+        "--daemon-log",
+        type=Path,
+        default=DAEMON_LOG,
+        help=f"daemon JSON log with the poll times (default {DAEMON_LOG})",
+    )
+    ap.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help=f"event directory (default {OUT}, {OUT_V4} with --features v4)",
+    )
     args = ap.parse_args()
-    out_dir = OUT_V4 if args.features == "v4" else OUT
+    out_dir = args.out_dir or (OUT_V4 if args.features == "v4" else OUT)
     stocks = QuantAirflowDBClient().get_stock_master()
-    archive_days = sorted(dt.date.fromisoformat(p.stem) for p in ARCHIVE.glob("*.jsonl"))
-    all_rows: list[dict] = []
-    for day in archive_days:
-        rows = [json.loads(line) for line in (ARCHIVE / f"{day}.jsonl").open(encoding="utf-8")]
-        all_rows += rows
-        day_rows = rows
-        if args.features == "v4":
-            day_rows, excluded = to_v4_rows(rows)
-            if excluded:
-                print(f"{day}: excluded {excluded} pair(s) without a v4_shadow judgment")
-        events = events_from_archive(day_rows, poll_times(day), stocks)
-        dump_events(out_dir / f"{day}.jsonl", events)
-        print(day, "archive events", len(events))
+    archive_days, all_rows = build_archive_events(
+        args.archive_dir, out_dir, args.daemon_log, stocks, features=args.features
+    )
 
     if args.features == "v4":
         # No shadow judgment exists for kr_quant days (v4_shadow is only recorded by the
@@ -349,9 +395,11 @@ def main() -> None:
     # invocation's --kr-quant-days -- so a --check-days-only run (no --kr-quant-days) never
     # clobbers the kr_quant_days recorded by an earlier run.
     existing_kq_days = sorted(
-        d for p in OUT.glob("*.jsonl") if (d := dt.date.fromisoformat(p.stem)) not in archive_days
+        d
+        for p in out_dir.glob("*.jsonl")
+        if (d := dt.date.fromisoformat(p.stem)) not in archive_days
     )
-    (OUT / "meta.json").write_text(
+    (out_dir / "meta.json").write_text(
         json.dumps(
             {
                 "median_delay_s": delay.total_seconds(),
