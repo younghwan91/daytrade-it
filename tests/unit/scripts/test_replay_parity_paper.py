@@ -190,3 +190,11 @@ def test_paper_flag_switches_both_paths_and_explicit_paths_win() -> None:
     argv = ["--days", "2026-11-02", "--paper", "--ledger-dir", "L", "--live-log", "G"]
     args = build_parser().parse_args(argv)
     assert ledger_paths(args.paper, args.ledger_dir, args.live_log) == (Path("L"), Path("G"))
+
+
+def test_events_dir_defaults_to_the_live_events_and_can_point_at_paper_events() -> None:
+    assert build_parser().parse_args(["--days", "2026-10-29"]).events_dir == Path(
+        "data/eval/replay_events"
+    )
+    argv = ["--days", "2026-10-29", "--events-dir", "E"]
+    assert build_parser().parse_args(argv).events_dir == Path("E")
