@@ -5,8 +5,10 @@
 - Days with a daemon archive (`data/news_judgments/DAY.jsonl`): archive only.
   Poll times come from `data/news_signal_daemon.log` ("Toss news poll complete").
 - `--kr-quant-days`: kr_quant `news_articles` pairs, keyed like the daemon
-  (uuid5(TOSS_NEWS_NAMESPACE, id)), judged with the live `score_article`
-  (cached in `data/eval/cache/replay_v2.jsonl`), timed with the archive's
+  (uuid5(TOSS_NEWS_NAMESPACE, id)), judged with the live v2 prompt and parser
+  (cached in `data/eval/cache/replay_v2.jsonl`) in one Message Batch (`anthropic_batch`;
+  ledger `replay_v2.batches.jsonl` lets a rerun resume a running batch, and no event
+  file is written while one runs), timed with the archive's
   median detect delay on the daemon's poll grid. A day that already has an
   archive file is never overwritten by kr_quant-sourced events -- it is
   skipped with a warning (archive is the ground truth for that day).
@@ -18,13 +20,15 @@
   Rows without a `v4_shadow` are excluded (count printed). kr_quant days have
   no v4 judgment and are skipped entirely in v4 mode (task-8: stage-1 prompt
   comparison, v2 vs v4, zero extra LLM cost).
+- `--archive-dir` / `--daemon-log` / `--out-dir`: build from another judgment archive,
+  e.g. the paper daemon's `data/news_judgments_paper/` (issue #25), into another event
+  directory -- stored judgments only, no LLM call.
 Run on trader, then copy `data/eval/replay_events/` (or `_v4/`) to simnode.
 """
 
 from __future__ import annotations
 
 import argparse
-import asyncio
 import datetime as dt
 import json
 import os
@@ -44,17 +48,29 @@ from daytrade_it.application.replay.events import (
 )
 from daytrade_it.domain.value_objects import Ticker
 from daytrade_it.infrastructure.brokers.base import KST
-from daytrade_it.infrastructure.external.anthropic_client import AnthropicClient
+from daytrade_it.infrastructure.external.anthropic_batch import (
+    BatchItemResult,
+    BatchRequest,
+    MessageBatchesAPI,
+    run_message_batch,
+)
+from daytrade_it.infrastructure.external.anthropic_client import (
+    DEFAULT_MODEL,
+    SchemaError,
+    build_prompt,
+    parse_features,
+)
 from daytrade_it.infrastructure.external.quant_airflow_db_client import QuantAirflowDBClient
 from daytrade_it.infrastructure.external.toss_news_client import TOSS_NEWS_NAMESPACE
 from daytrade_it.shared.config import get_settings
-from daytrade_it.shared.errors.exceptions import ExternalAPIError
 
 ARCHIVE = Path("data/news_judgments")
 DAEMON_LOG = Path("data/news_signal_daemon.log")
 OUT = Path("data/eval/replay_events")
 OUT_V4 = Path("data/eval/replay_events_v4")
 CACHE = Path("data/eval/cache/replay_v2.jsonl")
+#: Message Batches ledger for CACHE (batch id + custom_id -> key), so reruns resume.
+LEDGER = Path("data/eval/cache/replay_v2.batches.jsonl")
 
 
 def to_v4_rows(rows: list[dict]) -> tuple[list[dict], int]:
@@ -135,40 +151,67 @@ def prior_close_day(db: QuantAirflowDBClient, day: dt.date) -> dt.date:
     return bars[-1].date
 
 
-async def judge(pairs: list[dict], stocks: dict) -> dict[str, dict]:
+def judge(
+    pairs: list[dict], stocks: dict, *, api: MessageBatchesAPI | None = None
+) -> tuple[dict[str, dict], int]:
+    """Judge uncached pairs in one Message Batch with the live v2 prompt and parser.
+
+    Each request is `build_prompt` + `request_payload` -- the body `score_article` sends --
+    and each answer goes through the live `parse_features`, so cache rows are identical to
+    the synchronous path's. Batch ids go to `LEDGER` so a rerun resumes a running batch.
+    A pair whose item fails (API error) or whose answer violates the schema is skipped
+    with a warning and left uncached; the next run sends it again.
+
+    Returns:
+        (cache: key -> v2 judgment, items still in a running batch -- 0 when all collected)
+    """
     cache: dict[str, dict] = {}
     if CACHE.exists():
         cache = {
             json.loads(line)["key"]: json.loads(line)["v2"] for line in CACHE.open(encoding="utf-8")
         }
     CACHE.parent.mkdir(parents=True, exist_ok=True)
-    async with AnthropicClient() as claude:
-        for p in pairs:
-            key = f"{p['live_id']}|{p['ticker']}"
-            if key in cache:
-                continue
-            s = stocks[p["ticker"]]
-            try:
-                f = await claude.score_article(
-                    code=p["ticker"],
-                    name=s.name,
-                    market=s.market,
-                    sector=s.sector,
-                    title=p["title"],
-                    body=p["summary"] or p["content"],
-                    category=p["category"],
-                )
-            except ExternalAPIError as exc:
-                # A single pair's model output can fail the fixed schema
-                # (e.g. a persistence value outside the allowed set) even
-                # after retries -- skip that pair
-                # rather than losing every already-judged pair in the run.
-                print(f"WARNING: score_article failed for {key}: {exc} -- skipping this pair")
-                continue
-            cache[key] = {**asdict(f), "score": f.score()}
-            with CACHE.open("a", encoding="utf-8") as out:
-                out.write(json.dumps({"key": key, "v2": cache[key]}, ensure_ascii=False) + "\n")
-    return cache
+    requests: list[BatchRequest] = []
+    for p in pairs:
+        key = f"{p['live_id']}|{p['ticker']}"
+        if key in cache:
+            continue
+        s = stocks[p["ticker"]]
+        system, user = build_prompt(
+            code=p["ticker"],
+            name=s.name,
+            market=s.market,
+            sector=s.sector,
+            title=p["title"],
+            body=p["summary"] or p["content"],
+            category=p["category"],
+        )
+        requests.append(BatchRequest(key=key, system=system, user=user))
+
+    def store(results: list[BatchItemResult]) -> None:
+        with CACHE.open("a", encoding="utf-8") as out:
+            for res in results:
+                if res.key in cache:
+                    continue
+                if res.text is None:
+                    print(f"WARNING: batch item {res.status} for {res.key}: {res.error} -- skip")
+                    continue
+                try:
+                    f = parse_features(res.text)
+                except SchemaError as exc:
+                    # A single pair's model output can fail the fixed schema (e.g. a
+                    # persistence value outside the allowed set) -- skip that pair rather
+                    # than losing every already-judged pair in the run.
+                    print(f"WARNING: schema violation for {res.key}: {exc} -- skipping this pair")
+                    continue
+                cache[res.key] = {**asdict(f), "score": f.score()}
+                row = {"key": res.key, "v2": cache[res.key]}
+                out.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    summary = run_message_batch(
+        requests, ledger_path=LEDGER, on_results=store, model=DEFAULT_MODEL, api=api
+    )
+    return cache, summary.in_flight
 
 
 def load_kr_quant_pairs(db: QuantAirflowDBClient, day: dt.date, stocks: dict) -> list[dict]:
@@ -203,7 +246,7 @@ def build_kr_quant_events(
             continue
         seen.add(key)
         if key not in judged:
-            # score_article failed schema validation for this pair (see judge()) --
+            # the batch item failed or its answer failed schema validation (see judge()) --
             # no features to build an event from.
             continue
         decide, batch = sched[(p["live_id"], p["ticker"])]
@@ -228,6 +271,39 @@ def build_kr_quant_events(
     return events
 
 
+def build_archive_events(
+    archive_dir: Path,
+    out_dir: Path,
+    log_path: Path,
+    stocks: dict,
+    *,
+    features: str = "v2",
+) -> tuple[list[dt.date], list[dict]]:
+    """Write one event file per archive day in `archive_dir` from its stored judgments.
+
+    No LLM call: each event carries the judgment the daemon recorded (`v2`, or `v4_shadow`
+    with `features="v4"`). Poll times come from `log_path`.
+
+    Returns:
+        (archive days, every archive row read -- for the kr_quant detect-delay fit)
+    """
+    archive_days = sorted(dt.date.fromisoformat(p.stem) for p in archive_dir.glob("*.jsonl"))
+    all_rows: list[dict] = []
+    for day in archive_days:
+        path = archive_dir / f"{day}.jsonl"
+        rows = [json.loads(line) for line in path.open(encoding="utf-8") if line.strip()]
+        all_rows += rows
+        day_rows = rows
+        if features == "v4":
+            day_rows, excluded = to_v4_rows(rows)
+            if excluded:
+                print(f"{day}: excluded {excluded} pair(s) without a v4_shadow judgment")
+        events = events_from_archive(day_rows, poll_times(day, log_path), stocks)
+        dump_events(out_dir / f"{day}.jsonl", events)
+        print(day, "archive events", len(events))
+    return archive_days, all_rows
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--kr-quant-days", default="")
@@ -245,22 +321,32 @@ def main() -> None:
         "written to data/eval/replay_events_v4/. Rows without a v4_shadow are excluded "
         "(count printed). kr_quant days have no v4 judgment and are skipped in v4 mode.",
     )
+    ap.add_argument(
+        "--archive-dir",
+        type=Path,
+        default=ARCHIVE,
+        help=f"judgment archive to build archive-day events from (default {ARCHIVE}; the paper "
+        "daemon writes data/news_judgments_paper/, issue #25). No LLM call: events reuse the "
+        "stored judgments.",
+    )
+    ap.add_argument(
+        "--daemon-log",
+        type=Path,
+        default=DAEMON_LOG,
+        help=f"daemon JSON log with the poll times (default {DAEMON_LOG})",
+    )
+    ap.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help=f"event directory (default {OUT}, {OUT_V4} with --features v4)",
+    )
     args = ap.parse_args()
-    out_dir = OUT_V4 if args.features == "v4" else OUT
+    out_dir = args.out_dir or (OUT_V4 if args.features == "v4" else OUT)
     stocks = QuantAirflowDBClient().get_stock_master()
-    archive_days = sorted(dt.date.fromisoformat(p.stem) for p in ARCHIVE.glob("*.jsonl"))
-    all_rows: list[dict] = []
-    for day in archive_days:
-        rows = [json.loads(line) for line in (ARCHIVE / f"{day}.jsonl").open(encoding="utf-8")]
-        all_rows += rows
-        day_rows = rows
-        if args.features == "v4":
-            day_rows, excluded = to_v4_rows(rows)
-            if excluded:
-                print(f"{day}: excluded {excluded} pair(s) without a v4_shadow judgment")
-        events = events_from_archive(day_rows, poll_times(day), stocks)
-        dump_events(out_dir / f"{day}.jsonl", events)
-        print(day, "archive events", len(events))
+    archive_days, all_rows = build_archive_events(
+        args.archive_dir, out_dir, args.daemon_log, stocks, features=args.features
+    )
 
     if args.features == "v4":
         # No shadow judgment exists for kr_quant days (v4_shadow is only recorded by the
@@ -274,13 +360,10 @@ def main() -> None:
     db = QuantAirflowDBClient()
 
     check_days = [dt.date.fromisoformat(d) for d in args.check_days.split(",") if d]
-    for day in check_days:
-        pairs = load_kr_quant_pairs(db, day, stocks)
-        judged = asyncio.run(judge(pairs, stocks))
-        print(day, "check-days judged", len(pairs), "pairs into cache (no event file written)")
-        del judged  # cache already persisted to disk by judge()
+    check_pairs = {day: load_kr_quant_pairs(db, day, stocks) for day in check_days}
 
     kq_days = [dt.date.fromisoformat(d) for d in args.kr_quant_days.split(",") if d]
+    kq_pairs: dict[dt.date, list[dict]] = {}
     for day in kq_days:
         if day in archive_days:
             print(
@@ -288,8 +371,22 @@ def main() -> None:
                 "(archive days use the archive only, per data option B)"
             )
             continue
-        pairs = load_kr_quant_pairs(db, day, stocks)
-        judged = asyncio.run(judge(pairs, stocks))
+        kq_pairs[day] = load_kr_quant_pairs(db, day, stocks)
+
+    # Every uncached pair of every requested day goes out in ONE batch.
+    all_pairs = [p for pairs in (*check_pairs.values(), *kq_pairs.values()) for p in pairs]
+    judged, in_flight = judge(all_pairs, stocks) if all_pairs else ({}, 0)
+    if in_flight:
+        print(
+            f"{in_flight} pair(s) still in a running batch ({LEDGER}) -- no kr_quant event "
+            "file written; rerun the same command to collect them"
+        )
+        return
+
+    for day, pairs in check_pairs.items():
+        print(day, "check-days judged", len(pairs), "pairs into cache (no event file written)")
+
+    for day, pairs in kq_pairs.items():
         events = build_kr_quant_events(pairs, judged, stocks, day, delay, poll_every, gap)
         dump_events(out_dir / f"{day}.jsonl", events)
         print(day, "kr_quant events", len(events))
@@ -298,9 +395,11 @@ def main() -> None:
     # invocation's --kr-quant-days -- so a --check-days-only run (no --kr-quant-days) never
     # clobbers the kr_quant_days recorded by an earlier run.
     existing_kq_days = sorted(
-        d for p in OUT.glob("*.jsonl") if (d := dt.date.fromisoformat(p.stem)) not in archive_days
+        d
+        for p in out_dir.glob("*.jsonl")
+        if (d := dt.date.fromisoformat(p.stem)) not in archive_days
     )
-    (OUT / "meta.json").write_text(
+    (out_dir / "meta.json").write_text(
         json.dumps(
             {
                 "median_delay_s": delay.total_seconds(),

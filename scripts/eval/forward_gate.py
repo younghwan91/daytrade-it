@@ -97,9 +97,45 @@ def _dsn() -> str:
 
 
 class Bars:
+    """`minute_bars` 를 (종목, 날짜)별로 한 번만 읽어 두는 캐시.
+
+    `prefetch` 는 한 날짜의 여러 종목을 `code = any(%s)` 한 번으로 읽는다(#26). 캐시에 담기는
+    값은 종목·날짜별 조회(`day` 의 캐시 미스)와 같다: 같은 하루 경계(`ts` 는 시간대 없는 KST,
+    `at time zone` 없음), 종목 안에서 `ts` 순, 봉이 없는 종목은 빈 목록.
+    """
+
     def __init__(self, cur):
         self.cur = cur
         self.cache: dict = {}
+
+    def prefetch(self, day: dt.date, codes) -> None:
+        """`day` 의 `codes` 중 캐시에 없는 종목을 한 번의 조회로 캐시에 담는다.
+
+        DB 가 요청하지 않은 종목 문자열을 돌려주면(예: 공백을 채운 code) 아무것도 담지 않는다 --
+        그 날짜는 `day` 가 예전처럼 종목별로 조회한다.
+        open·close 가 NULL 인 봉이 있는 종목도 담지 않는다 -- 예전 경로가 그 키를 실제로 읽을
+        때만 같은 지점에서 실패하도록, 미리 읽기가 게이트를 새로 멈추지 않게 한다.
+        """
+        todo = sorted({c for c in codes if (c, day) not in self.cache})
+        if not todo:
+            return
+        self.cur.execute(
+            "select code, ts, open, close from minute_bars "
+            "where code = any(%s) and ts>=%s and ts<%s order by code, ts",
+            (todo, day, day + dt.timedelta(days=1)),
+        )
+        got: dict[str, list] = {c: [] for c in todo}
+        unreadable: set[str] = set()
+        for code, ts, open_, close in self.cur.fetchall():
+            if code not in got:
+                return
+            if open_ is None or close is None:
+                unreadable.add(code)
+                continue
+            got[code].append((ts, float(open_), float(close)))
+        for code, rows in got.items():
+            if code not in unreadable:
+                self.cache[(code, day)] = rows
 
     def day(self, code: str, day: dt.date):
         k = (code, day)
@@ -197,6 +233,70 @@ def collect_trades(
     return trades
 
 
+def control_judged_at(j: dict) -> dt.datetime | None:
+    """판정 행이 무작위 대조 풀 후보(score > 문턱, 14:30 이전 판정)면 판정 시각(KST naive)."""
+    v = j.get("v2") or {}
+    if (v.get("score") or 0) <= SIGNAL_THRESHOLD:
+        return None
+    jt = dt.datetime.fromisoformat(j["judged_at"]).replace(tzinfo=None)
+    if jt.time() > dt.time(14, 30):
+        return None
+    return jt
+
+
+def _rows_quietly(path: Path) -> list[dict]:
+    """`bar_keys` 용 읽기: 없거나 읽을 수 없는 파일은 빈 목록(보고는 `read_rows` 가 한다)."""
+    if not path.exists():
+        return []
+    try:
+        return read_jsonl(path).rows
+    except OSError:
+        return []
+
+
+def bar_keys(files: list[LedgerFile], data_dir: Path) -> dict[dt.date, set[str]]:
+    """게이트가 읽을 분봉 키(날짜 → 종목), `Bars.prefetch` 용. 게이트 결과는 바꾸지 않는다.
+
+    장부의 `exit_submitted`(청산가 대체·휴장일 판정)와, 청산이 있는 날 그 장부 종류 판정의
+    대조 풀 후보(`control_judged_at`: 판정 시각 날짜와 장부 날짜)를 모은다. 빠뜨린 키는
+    `Bars.day` 가 종목·날짜별로 따로 조회하고 남는 키는 쓰이지 않을 뿐이라, 쓸 수 없는 행은
+    여기서 조용히 건너뛴다.
+    """
+    keys: dict[dt.date, set[str]] = {}
+    for f in files:
+        for e in _rows_quietly(f.path):
+            if e.get("event") != "exit_submitted":
+                continue
+            try:
+                exit_day = dt.datetime.fromisoformat(e["ts"]).replace(tzinfo=None).date()
+                if isinstance(e["ticker"], str):
+                    keys.setdefault(exit_day, set()).add(e["ticker"])
+            except (KeyError, TypeError, ValueError):
+                continue
+    for f in files:
+        if f.day not in keys:
+            continue
+        judgments = data_dir / LEDGER_DIRS[f.kind][1] / f"{f.day.isoformat()}.jsonl"
+        for j in _rows_quietly(judgments):
+            try:
+                jt = control_judged_at(j)
+                if jt is None:
+                    continue
+                if not isinstance(j["ticker"], str):
+                    continue
+                keys[f.day].add(j["ticker"])
+                keys.setdefault(jt.date(), set()).add(j["ticker"])
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+    return keys
+
+
+def prefetch_bars(bars, files: list[LedgerFile], data_dir: Path) -> None:
+    """`bar_keys` 를 날짜마다 한 번의 조회로 미리 읽는다 -- 조회 수가 날짜 수에 비례한다(#26)."""
+    for day, codes in sorted(bar_keys(files, data_dir).items()):
+        bars.prefetch(day, codes)
+
+
 def random_control(
     bars,
     day_kind: dict[dt.date, str],
@@ -217,11 +317,8 @@ def random_control(
             if not f.exists():
                 continue
             for j in read_rows(f, data_dir, unreadable):
-                v = j.get("v2") or {}
-                if (v.get("score") or 0) <= SIGNAL_THRESHOLD:
-                    continue
-                jt = dt.datetime.fromisoformat(j["judged_at"]).replace(tzinfo=None)
-                if jt.time() > dt.time(14, 30):
+                jt = control_judged_at(j)
+                if jt is None:
                     continue
                 ep = bars.open_after(j["ticker"], jt)
                 xp = bars.close_by(j["ticker"], day)
@@ -259,6 +356,7 @@ def gate_since(
 ) -> dict:
     """`since` 이후 `ledgers` 장부 거래에 7개 게이트를 돌린 보고서."""
     files, overlap = select_ledgers(data_dir, LEDGER_CHOICES[ledgers], since)
+    prefetch_bars(bars, files, data_dir)
     unreadable: dict[str, list[int]] = {}
     trades = collect_trades(bars, files, data_dir, unreadable)
     trades, holidays = drop_days_without_market(trades, lambda code, day: bool(bars.day(code, day)))

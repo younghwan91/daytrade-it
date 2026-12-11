@@ -1,0 +1,245 @@
+{
+ "report": {
+  "arms": {
+   "base": "v2",
+   "retest": "v2r",
+   "candidate": "v5"
+  },
+  "n_rows": 209,
+  "n_valid": 209,
+  "first_batch_fail_rate": {
+   "v2": 0.0,
+   "v2r": 0.0,
+   "v5": 0.0
+  },
+  "schema_fail_rate": {
+   "v2": 0.0,
+   "v2r": 0.0,
+   "v5": 0.0
+  },
+  "distribution": {
+   "v2": {
+    "n": 209,
+    "mean": 0.12492822966507176,
+    "sd": 0.24415965453186356,
+    "p10": 0.0,
+    "p50": 0.0,
+    "p90": 0.5333333333333333,
+    "zero_share": 0.5167464114832536,
+    "buy_share": 0.3827751196172249
+   },
+   "v2r": {
+    "n": 209,
+    "mean": 0.1226475279106858,
+    "sd": 0.23767437741909603,
+    "p10": 0.0,
+    "p50": 0.0,
+    "p90": 0.5333333333333333,
+    "zero_share": 0.49760765550239233,
+    "buy_share": 0.3827751196172249
+   },
+   "v5": {
+    "n": 209,
+    "mean": 0.15177033492822967,
+    "sd": 0.2651050816149707,
+    "p10": 0.0,
+    "p50": 0.0,
+    "p90": 0.56,
+    "zero_share": 0.48325358851674644,
+    "buy_share": 0.430622009569378
+   }
+  },
+  "pairs": {
+   "candidate~base": {
+    "n": 209,
+    "n_buy_both": 74,
+    "surprise_agree_buy": 0.8378378378378378,
+    "surprise_mean_diff_buy": -0.027027027027027084,
+    "buy_discordant": {
+     "base_only": 6,
+     "other_only": 16
+    },
+    "buy_agree": 0.8947368421052632,
+    "sign_agree": 0.9186602870813397,
+    "label_agree": 0.8755980861244019,
+    "subject_agree": 0.8421052631578947,
+    "field_agree": {
+     "subject": 0.8421052631578947,
+     "reports_price_move": 0.9856459330143541,
+     "material_type": 0.7607655502392344,
+     "persistence": 0.8516746411483254,
+     "specificity": 0.6985645933014354,
+     "freshness": 0.7511961722488039,
+     "surprise": 0.7942583732057417,
+     "sentiment_direction": 0.8899521531100478,
+     "sentiment_strength": 0.7464114832535885,
+     "scale_vs_size": 0.722488038277512
+    },
+    "spearman": 0.8925240403893341
+   },
+   "retest~base": {
+    "n": 209,
+    "n_buy_both": 76,
+    "surprise_agree_buy": 0.9473684210526315,
+    "surprise_mean_diff_buy": 0.0,
+    "buy_discordant": {
+     "base_only": 4,
+     "other_only": 4
+    },
+    "buy_agree": 0.9617224880382775,
+    "sign_agree": 0.9617224880382775,
+    "label_agree": 0.9569377990430622,
+    "subject_agree": 0.9617224880382775,
+    "field_agree": {
+     "subject": 0.9617224880382775,
+     "reports_price_move": 0.9952153110047847,
+     "material_type": 0.8851674641148325,
+     "persistence": 0.9330143540669856,
+     "specificity": 0.8995215311004785,
+     "freshness": 0.9330143540669856,
+     "surprise": 0.8851674641148325,
+     "sentiment_direction": 0.9425837320574163,
+     "sentiment_strength": 0.9043062200956937,
+     "scale_vs_size": 0.84688995215311
+    },
+    "spearman": 0.9603653870773537
+   },
+   "candidate~retest": {
+    "n": 209,
+    "n_buy_both": 70,
+    "surprise_agree_buy": 0.8571428571428571,
+    "surprise_mean_diff_buy": -0.02857142857142858,
+    "buy_discordant": {
+     "base_only": 10,
+     "other_only": 20
+    },
+    "buy_agree": 0.8564593301435407,
+    "sign_agree": 0.8803827751196173,
+    "label_agree": 0.8325358851674641,
+    "subject_agree": 0.8325358851674641,
+    "field_agree": {
+     "subject": 0.8325358851674641,
+     "reports_price_move": 0.9904306220095693,
+     "material_type": 0.7655502392344498,
+     "persistence": 0.8373205741626795,
+     "specificity": 0.6794258373205742,
+     "freshness": 0.7368421052631579,
+     "surprise": 0.7751196172248804,
+     "sentiment_direction": 0.8660287081339713,
+     "sentiment_strength": 0.7607655502392344,
+     "scale_vs_size": 0.7511961722488039
+    },
+    "spearman": 0.844571654075388
+   }
+  }
+ },
+ "usage": {
+  "v2": {
+   "requests": 209,
+   "with_usage": 209,
+   "n_cache_read": 0,
+   "n_cache_write": 0,
+   "max_cache_write_tokens": 0,
+   "input_tokens": 293432,
+   "cache_creation_input_tokens": 0,
+   "cache_read_input_tokens": 0,
+   "output_tokens": 19895,
+   "cost_usd_batch": 0.0196
+  },
+  "v2r": {
+   "requests": 209,
+   "with_usage": 209,
+   "n_cache_read": 0,
+   "n_cache_write": 0,
+   "max_cache_write_tokens": 0,
+   "input_tokens": 293432,
+   "cache_creation_input_tokens": 0,
+   "cache_read_input_tokens": 0,
+   "output_tokens": 19912,
+   "cost_usd_batch": 0.0196
+  },
+  "v5": {
+   "requests": 209,
+   "with_usage": 209,
+   "n_cache_read": 208,
+   "n_cache_write": 1,
+   "max_cache_write_tokens": 1667,
+   "input_tokens": 81998,
+   "cache_creation_input_tokens": 1667,
+   "cache_read_input_tokens": 346736,
+   "output_tokens": 19793,
+   "cost_usd_batch": 0.0109
+  }
+ },
+ "verdict": {
+  "verdict": "rejected",
+  "checks": {
+   "A0_schema": true,
+   "A1_buy": false,
+   "A2_sign": false,
+   "A3_subject": false,
+   "A4_distribution": false,
+   "A5_surprise": false,
+   "C1_cache": true
+  }
+ },
+ "run": {
+  "date": "2026-12-10",
+  "command": "uv run python scripts/eval/eval_news_prompts.py --variants v2,v2r,v5 --compare v2,v2r,v5 --model claude-haiku-5-5",
+  "eval_set": "data/eval/news_eval_set.jsonl",
+  "eval_set_rows": 209,
+  "eval_set_sha256": "matches amend1 constants.EVAL_SET_SHA256 (1c9a3edf...), checked by run_compare before any batch",
+  "code_commit": "b14b7bb",
+  "batches": {
+   "v2": [
+    {
+     "event": "created",
+     "batch_id": "msgbatch_01FNHq1RyNwrkqKQrW2HLbD2",
+     "model": "claude-haiku-5-5",
+     "created_at": "2026-12-10T14:20:33.349032+00:00",
+     "n_items": 209
+    },
+    {
+     "event": "collected",
+     "batch_id": "msgbatch_01FNHq1RyNwrkqKQrW2HLbD2",
+     "collected_at": "2026-12-10T14:26:36.498731+00:00",
+     "succeeded": 209,
+     "failed": []
+    }
+   ],
+   "v2r": [
+    {
+     "event": "created",
+     "batch_id": "msgbatch_01D5AwFY3LM6nz4SAPtBPcBi",
+     "model": "claude-haiku-5-5",
+     "created_at": "2026-12-10T14:26:37.561089+00:00",
+     "n_items": 209
+    },
+    {
+     "event": "collected",
+     "batch_id": "msgbatch_01D5AwFY3LM6nz4SAPtBPcBi",
+     "collected_at": "2026-12-10T14:33:41.229871+00:00",
+     "succeeded": 209,
+     "failed": []
+    }
+   ],
+   "v5": [
+    {
+     "event": "created",
+     "batch_id": "msgbatch_01R65K7zPYzwGtM9jZrveyy2",
+     "model": "claude-haiku-5-5",
+     "created_at": "2026-12-10T14:33:42.270366+00:00",
+     "n_items": 209
+    },
+    {
+     "event": "collected",
+     "batch_id": "msgbatch_01R65K7zPYzwGtM9jZrveyy2",
+     "collected_at": "2026-12-10T14:40:46.165175+00:00",
+     "succeeded": 209,
+     "failed": []
+    }
+   ]
+  },
+  "cost_usd_batch_total": 0.0501
+ }
+}
