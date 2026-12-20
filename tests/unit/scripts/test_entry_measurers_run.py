@@ -16,7 +16,6 @@ import datetime as dt
 import hashlib
 import json
 import sys
-from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts" / "eval")
 
 import rr_entry_filter  # noqa: E402
 import volume_entry  # noqa: E402
+from krx_session import AFTERMARKET_FROM  # noqa: E402
 
 GOLDEN = Path(__file__).parent / "golden"
 
@@ -45,12 +45,12 @@ UNLISTED_CODE = "999990"
 
 
 def _weekdays(first: dt.date, last: dt.date) -> list[dt.date]:
-    out, d = [], first
-    while d <= last:
-        if d.weekday() < 5:
-            out.append(d)
-        d += dt.timedelta(days=1)
-    return out
+    return [d.date() for d in pd.bdate_range(first, last)]
+
+
+def _session(b: np.ndarray) -> tuple[float, float, float, float]:
+    """분봉 (분, 시가, 고가, 저가, 종가, 거래량) 의 정규장 집계: 고가, 저가, 종가, 거래대금[백만원]."""
+    return b[:, 2].max(), b[:, 3].min(), b[-1, 4], (b[:, 4] * b[:, 5]).sum() / 1e6
 
 
 def _forced(code: str, day: dt.date) -> dict:
@@ -89,11 +89,11 @@ class SyntheticMarket:
                     bars = self._minute_bars(rng, px)
                     if code != NO_MINUTES_CODE:
                         self.minutes[(code, day)] = bars
-                    o, c = bars[0, 1], bars[-1, 4]
-                    h, low = bars[:, 2].max(), bars[:, 3].min()
-                    tv = float((bars[:, 4] * bars[:, 5]).sum() / 1e6)
+                    o = bars[0, 1]
+                    h, low, c, tv = _session(bars)
+                    tv = float(tv)
                     px = c
-                    if day >= dt.date(2026, 9, 14):  # 일봉에는 애프터마켓이 섞였다
+                    if day >= AFTERMARKET_FROM:  # 일봉에는 애프터마켓이 섞였다
                         h, c, tv = h * 1.02, c * 1.01, tv * 1.3
                 daily_rows.append((code, day, o, h, low, c, tv))
         self.daily = pd.DataFrame(
@@ -109,7 +109,6 @@ class SyntheticMarket:
             _forced(NO_SESSION_CODE, dt.date(2026, 9, 17)),
             _forced(UNLISTED_CODE, dt.date(2026, 9, 18)),
         ]
-        self.queries: Counter[str] = Counter()
 
     @staticmethod
     def _minute_bars(rng: np.random.Generator, start_px: float) -> np.ndarray:
@@ -128,8 +127,7 @@ class SyntheticMarket:
         volume = np.floor(rng.lognormal(6.0, 0.6, n))
         spikes = rng.random(n) < 0.03
         volume[spikes] *= 40
-        bars = np.column_stack([np.arange(n, dtype=float), open_, high, low, close, volume])
-        return bars
+        return np.column_stack([np.arange(n, dtype=float), open_, high, low, close, volume])
 
     def _judgments(self, rng: np.random.Generator, days: list[dt.date]) -> list[dict]:
         rows = []
@@ -203,17 +201,14 @@ class SyntheticMarket:
     def read_sql(self, sql: str, con: object, params: tuple | None = None) -> pd.DataFrame:
         del con
         if "from stocks" in sql:
-            self.queries["stocks"] += 1
             return pd.DataFrame({"code": list(self.market), "market": list(self.market.values())})
         first, last = params[0], params[1]
         if "FROM daily_bars" in sql:
-            self.queries["daily_bars"] += 1
             d = self.daily
             return d[(d["date"] >= first) & (d["date"] <= last)].reset_index(drop=True)
         if "FROM minute_bars" in sql:  # krx_session.regular_session_bars (last 는 다음 날 0시)
-            self.queries["minute_bars_session"] += 1
             rows = [
-                (c, day, b[:, 2].max(), b[:, 3].min(), b[-1, 4], (b[:, 4] * b[:, 5]).sum() / 1e6)
+                (c, day, *_session(b))
                 for (c, day), b in self.minutes.items()
                 if first <= day < last and c != NO_SESSION_CODE
             ]
@@ -233,7 +228,6 @@ class _Cursor:
 
     def execute(self, sql: str, params: tuple) -> None:
         if "from minute_bars" in sql:
-            self.db.queries["minute_bars_day"] += 1
             codes, lo, _hi = params
             with_volume = "volume" in sql
             self.rows = []
@@ -247,7 +241,6 @@ class _Cursor:
                         (code, ts, o, h, low, c, v) if with_volume else (code, ts, o, h, low, c)
                     )
         elif "from ticks" in sql:
-            self.db.queries["ticks"] += 1
             code, t0, _t1 = params
             minute = t0.hour * 60 + t0.minute - 540
             total = 1000 + minute
@@ -274,8 +267,7 @@ def run_measurer(module, stage: int, db: SyntheticMarket, tmp_path: Path, monkey
     import psycopg2
 
     repo = tmp_path / "daytrade-it"
-    if not repo.exists():
-        db.write_judgments(repo)
+    db.write_judgments(repo)
     for mod in (rr_entry_filter, volume_entry):
         monkeypatch.setattr(mod, "REPO", repo)
     monkeypatch.setattr(psycopg2, "connect", lambda *_a, **_k: db)
@@ -300,18 +292,16 @@ TRADES_SHA256 = {
 
 @pytest.mark.parametrize("stage", [1, 2])
 @pytest.mark.parametrize("module", [rr_entry_filter, volume_entry], ids=lambda m: m.__name__)
-def test_run_outputs_are_byte_identical(module, stage, synthetic, tmp_path, monkeypatch, capsys):  # noqa: ANN001
+def test_run_outputs_are_byte_identical(module, stage, synthetic, tmp_path, monkeypatch):  # noqa: ANN001
     monkeypatch.setenv("KR_QUANT_DB", "postgresql://synthetic")
     out = run_measurer(module, stage, synthetic, tmp_path, monkeypatch)
-    capsys.readouterr()
 
-    result = out / f"result_stage{stage}.json"
-    golden = GOLDEN / f"{module.__name__}_stage{stage}.result.json"
-    got = json.loads(result.read_text(encoding="utf-8"))
-    assert got == json.loads(golden.read_text(encoding="utf-8"))
+    name = f"{module.__name__}_stage{stage}"
+    text = (out / f"result_stage{stage}.json").read_text(encoding="utf-8")
     # golden 파일은 끝에 줄바꿈이 하나 더 있다(end-of-file-fixer).
-    assert result.read_text(encoding="utf-8") + "\n" == golden.read_text(encoding="utf-8")
-    assert _sha(out / f"trades_stage{stage}.csv") == TRADES_SHA256[golden.name.split(".")[0]]
+    assert text + "\n" == (GOLDEN / f"{name}.result.json").read_text(encoding="utf-8")
+    assert _sha(out / f"trades_stage{stage}.csv") == TRADES_SHA256[name]
+    got = json.loads(text)
 
     # 합성 입력이 모든 갈래를 실제로 지나는지 — 빈 결과를 고정해 두면 고정한 것이 없다.
     counts = got["counts"]
