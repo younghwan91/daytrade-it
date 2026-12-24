@@ -68,6 +68,7 @@ import sys
 import typing
 from dataclasses import asdict
 from pathlib import Path
+from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -89,7 +90,11 @@ from daytrade_it.domain.services.signal_generator import SignalConfig, SignalGen
 from daytrade_it.domain.value_objects import Ticker
 from daytrade_it.infrastructure.brokers.base import KST, BrokerInterface
 from daytrade_it.infrastructure.brokers.kiwoom_broker import KiwoomBroker
-from daytrade_it.infrastructure.external.anthropic_client import AnthropicClient, ArticleFeatures
+from daytrade_it.infrastructure.external.anthropic_client import (
+    AnthropicClient,
+    ArticleFeatures,
+    SchemaError,
+)
 from daytrade_it.infrastructure.external.quant_airflow_db_client import (
     QuantAirflowDBClient,
     StockInfo,
@@ -288,6 +293,10 @@ SCORING_FAILURE_LIMIT = 10
 
 _scoring_failures = 0
 
+#: 마지막으로 형식 오류(`SchemaError`)를 낸 기사. 한 기사는 최대 11쌍을 판정하므로, 모델이 JSON 을
+#: 안 내게 만드는 기사 하나가 쌍마다 세어져 혼자 한도를 채울 수 있었다. 기사당 한 번만 센다.
+_schema_failed_article: UUID | None = None
+
 
 class JudgmentLog:
     """Every (article, ticker) judgment, one JSONL per day.
@@ -477,8 +486,12 @@ async def process_pair(
             category=article.category,
         )
     except Exception as exc:
-        global _scoring_failures
-        _scoring_failures += 1
+        global _schema_failed_article, _scoring_failures
+        repeated = isinstance(exc, SchemaError) and article.id == _schema_failed_article
+        if isinstance(exc, SchemaError):
+            _schema_failed_article = article.id
+        if not repeated:
+            _scoring_failures += 1
         logger.exception(
             "news_signal_poller: scoring failed",
             article_id=str(article.id),

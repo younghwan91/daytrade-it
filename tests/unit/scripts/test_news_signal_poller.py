@@ -1053,3 +1053,55 @@ def test_kill_switch_stops_polling_but_exits_stay_managed(
     running = _LoopHarness(monkeypatch, tmp_path, ticks=3)
     running.run(execute=True, confirm_real=False, paper=paper)
     assert running.polls == 3
+
+
+@pytest.mark.parametrize(("same_article", "stopped"), [(True, False), (False, True)])
+async def test_one_article_cannot_stop_trading_with_unparseable_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, same_article: bool, stopped: bool
+) -> None:
+    """A headline that talks the model out of JSON fails every ticker tagged on it."""
+    from uuid import uuid4
+
+    import news_signal_poller as p
+
+    from daytrade_it.domain.entities.news import NewsArticle
+    from daytrade_it.domain.value_objects import Ticker
+    from daytrade_it.infrastructure.external.anthropic_client import SchemaError
+    from daytrade_it.infrastructure.external.quant_airflow_db_client import StockInfo
+
+    monkeypatch.setattr(p, "_scoring_failures", 0)
+    monkeypatch.setattr(p, "_schema_failed_article", None)
+
+    class _Prose:
+        async def score_article(self, **_: object) -> None:
+            raise SchemaError("No JSON object in response")
+
+    codes = [f"{n:06d}" for n in range(1, p.SCORING_FAILURE_LIMIT + 1)]
+    shared = uuid4()
+    for code in codes:
+        ticker = Ticker(value=code)
+        article = NewsArticle(
+            id=shared if same_article else uuid4(),
+            title="공급계약",
+            content="본문",
+            source="toss",
+            url="https://example.invalid/1",
+            published_at=dt.datetime.now(dt.UTC),
+            tickers=[ticker],
+        )
+        await p.process_pair(
+            article,
+            ticker,
+            StockInfo(code=code, name=code),
+            claude=_Prose(),
+            broker=object(),
+            db_client=object(),
+            gen=object(),
+            db=object(),
+            expires_at=dt.datetime.now(dt.UTC),
+            trader=None,
+            judgments=JudgmentLog(tmp_path, dt.date(2026, 9, 17)),
+            full_body_text=None,
+            paper_seen=set(),
+        )
+    assert p.PAPER_KILL_SWITCH_PATH.exists() is stopped

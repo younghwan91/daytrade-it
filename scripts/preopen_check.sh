@@ -234,7 +234,7 @@ else
 fi
 DB_CHECK=$(
     KR_QUANT_DB=$(grep -E '^KR_QUANT_DB=' ../quant-airflow/.env 2>/dev/null | head -1 | cut -d= -f2- | tr -d "\"'") \
-    GPTQ_DATABASE_URL=$(grep '^GPTQ_DATABASE_URL=' .env 2>/dev/null | cut -d= -f2-) \
+    GPTQ_DATABASE_URL=$(grep '^GPTQ_DATABASE_URL=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d "\"'") \
     uv run python - <<'PY' 2>&1
 import datetime as dt
 import os
@@ -245,10 +245,19 @@ if not kr:
     raise SystemExit("KR_QUANT_DB 가 ../quant-airflow/.env 에 없다")
 if not app:
     raise SystemExit("GPTQ_DATABASE_URL 이 .env 에 없다")
-with psycopg2.connect(kr, connect_timeout=5) as c, c.cursor() as cur:
+
+
+def connect(name, dsn):
+    try:
+        return psycopg2.connect(dsn, connect_timeout=5)
+    except psycopg2.ProgrammingError:  # libpq 는 못 읽은 DSN 을 비밀번호째 오류문에 되풀이한다
+        raise SystemExit(f"{name} 을 접속 문자열로 읽을 수 없다") from None
+
+
+with connect("KR_QUANT_DB", kr) as c, c.cursor() as cur:
     cur.execute("SELECT max(date) FROM daily_bars_adjusted WHERE code = '005930'")
     last_bar = cur.fetchone()[0]
-with psycopg2.connect(app, connect_timeout=5) as c, c.cursor() as cur:
+with connect("GPTQ_DATABASE_URL", app) as c, c.cursor() as cur:
     cur.execute("SELECT pg_is_in_recovery(), count(*) FROM trading_signals")
     standby, _ = cur.fetchone()
 if standby:
