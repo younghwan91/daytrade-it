@@ -133,6 +133,8 @@ class CorePaperBroker(BrokerInterface):
         self._run_id = run_id or uuid4().hex[:8]
         #: Keyed by the prefixed order id AutoTrader sees.
         self._orders: dict[str, _Tracked] = {}
+        #: Last seen price per ticker, the mark for `get_positions`.
+        self._marks: dict[str, Decimal] = {}
 
     def _order_id(self, ord_no: str) -> str:
         """Build the order id AutoTrader sees from a core order number.
@@ -183,6 +185,9 @@ class CorePaperBroker(BrokerInterface):
             BrokerError: Propagated from the data broker's `get_quote`.
         """
         quote = self._data.get_quote(ticker)
+        mark = quote.last_price or quote.mid_price
+        if mark and mark > 0:
+            self._marks[ticker] = mark
         last = float(quote.last_price) if quote.last_price is not None else None
         fills = self._paper.on_quote(
             ticker, self._clock(), float(quote.bid), float(quote.ask), last=last
@@ -222,6 +227,10 @@ class CorePaperBroker(BrokerInterface):
     def get_positions(self) -> list[Position]:
         """Re-quote tickers with resting orders, then list paper holdings.
 
+        Each position is marked at the last quote seen for it (else its average price), as
+        `KiwoomBroker` and `SimBroker` do: `RiskManager.check_total_exposure` counts a position
+        without a price as 0 KRW, so unmarked holdings switched the exposure cap off in paper.
+
         Returns:
             Positions with positive quantity from the core paper book.
 
@@ -231,7 +240,10 @@ class CorePaperBroker(BrokerInterface):
         self._refresh_resting()
         return [
             Position(
-                ticker=h.code, quantity=Decimal(h.qty), average_price=Decimal(str(h.avg_price))
+                ticker=h.code,
+                quantity=Decimal(h.qty),
+                average_price=Decimal(str(h.avg_price)),
+                current_price=self._marks.get(h.code, Decimal(str(h.avg_price))),
             )
             for h in self._paper.holdings().values()
             if h.qty > 0
