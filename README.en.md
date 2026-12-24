@@ -20,7 +20,7 @@ Judges Toss news and DART disclosures with Anthropic Claude Haiku, and validates
 </div>
 
 > **Status — real-money trading is stopped.** Live entries have been halted since 2026-09-17 (kill switch `data/live_STOP`);
-> the daemon only records judgments and a paper ledger.
+> the news daemon, which then only kept judgments and a paper ledger, has been off since 2026-12-11 because Toss blocks its news API.
 > Measurements indexed in [`docs/research/`](docs/research/README.md) show **no edge over round-trip costs (about 36.7 bp)** for this way of trading news.
 > Closed hypotheses, pre-registrations, and the forward gate are documented there. Treat this repository as a research record and reference implementation, not a profitable strategy.
 
@@ -42,14 +42,14 @@ uv run python scripts/demo_cost_wall.py 10000   # round-trip cost in bp of a fla
 uv run pytest tests/unit --no-cov -q            # unit tests without keys or a database
 ```
 
-Model default round-trip costs at 10,000 KRW are 33.0 bp on KOSPI and 53.0 bp on KOSDAQ (the 36.7 bp above is the realized average). See the [Project guide](docs/guide.en.md#full-setup) for full setup with Docker, database migrations, and the CLI.
+Model default round-trip costs at 10,000 KRW are 33.0 bp on KOSPI and 53.0 bp on KOSDAQ (the 36.7 bp above is the same model weighted by the measured pool's market mix, 81.7% KOSPI). See the [Project guide](docs/guide.en.md#full-setup) for full setup with Docker and database migrations.
 
 ## What is in here
 
 | Area | What it does |
 |---|---|
-| **Risk gate** (`domain/services/risk_gate.py`) | Classifies DART disclosures (delisting, trading halt, audit-opinion refusal, embezzlement, ...) and blocks entries or forces exits regardless of signal. News sentiment alone can only block entries, never force an exit. |
-| **News judging** (`infrastructure/external/`) | Toss and DART pollers, plus an Anthropic client that judges news with prompt caching. |
+| **Risk gate** (`domain/services/risk_gate.py`) | Classifies DART disclosures (delisting, trading halt, audit-opinion refusal, embezzlement, ...) and blocks entries regardless of signal. It can also decide a forced exit, but the trading path does not use that yet. |
+| **News judging** (`infrastructure/external/`) | Toss and DART pollers, plus an Anthropic client that judges news. |
 | **Signals and trading** (`application/`, `scripts/news_signal_poller.py`) | Turns judgments into entries and exits (one-share limit orders, price band, per-day and per-stock caps, paper mode). |
 | **Broker** (`infrastructure/brokers/`) | Kiwoom limit orders, plus paper and simulated brokers. Market orders are refused because the market-order code is unverified. |
 | **Backtest / replay** | Replays the live trading code over historical bars with the Korean cost model; runs on a designated host only (enforced by a guard in `krx-quant-core`). |

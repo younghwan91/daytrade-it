@@ -6,7 +6,7 @@
 
 **Architecture:** 순수 함수 시뮬레이터(`application/trading/exit_rules.py`)가 분봉 리스트와 규칙을 받아 결과를 낸다. 표본 구성(`scripts/eval/exit_samples.py`)과 평가(`scripts/eval/eval_exit_rules.py`)는 DB를 읽는 얇은 스크립트다. 분봉은 scalp-it의 기존 수집기 `scalp-intraday`(ka10080 → kr_quant `minute_bars`)로 채운다. 평가는 simnode에서만 실행한다.
 
-**Tech Stack:** Python 3.12, uv, pytest, psycopg2, kr_quant TimescaleDB(primary 192.168.45.9:5433), gptquant Postgres.
+**Tech Stack:** Python 3.12, uv, pytest, psycopg2, kr_quant TimescaleDB(primary, simnode), gptquant Postgres.
 
 **Spec:** `docs/superpowers/specs/2026-09-14-exit-rule-optimization-design.md`
 

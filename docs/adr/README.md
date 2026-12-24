@@ -21,4 +21,4 @@ An ADR is a document that captures an important architectural decision made alon
 
 ## Template
 
-New ADRs should follow the template in [template.md](template.md).
+New ADRs should follow the sections of [ADR-007](007-typed-config-and-schemas.md).
