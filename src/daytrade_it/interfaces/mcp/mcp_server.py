@@ -601,10 +601,10 @@ def create_server(
     Note (whole-branch review finding #2): this used to also accept
     ``tiingo_api_key`` and put a US-market data/news client into the live
     MCP context here. That client has since been deleted from the codebase
-    -- it is not this system's market (KRX). The KRX news clients
-    (``infrastructure/external/toss_news_client.py``/``dart_client.py``,
-    run live by ``scripts/news_signal_poller.py``) have no MCP-layer
-    consumer yet to construct instead. See ``tools.py``'s
+    -- it is not this system's market (KRX). The KRX news client
+    (``infrastructure/external/toss_news_client.py``, run by
+    ``scripts/news_signal_poller.py``) has no MCP-layer consumer yet to
+    construct instead. See ``tools.py``'s
     ``get_news()``/``get_price_history()`` (now raise
     ``NotImplementedError``) and ``PLAN.md``'s Phase 6 Results for the
     tracked gap.

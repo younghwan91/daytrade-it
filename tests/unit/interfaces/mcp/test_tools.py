@@ -19,6 +19,7 @@ return `is_placeholder=False` and relay the handler's actually-computed
 metrics verbatim, never re-derive them inline.
 """
 
+import inspect
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
@@ -33,13 +34,16 @@ from daytrade_it.infrastructure.brokers.base import (
     OrderResult,
     OrderStatusEnum,
 )
+from daytrade_it.infrastructure.persistence.repositories import SignalRepository
 from daytrade_it.interfaces.mcp.tools import (
     MCPToolContext,
+    analyze_ticker,
     backtest,
     execute_trade,
     get_news,
     get_price_history,
     get_signals,
+    get_trade_history,
     train_model,
 )
 
@@ -50,10 +54,40 @@ class _FakeSignalRepository:
     def __init__(self, signals: list[TradingSignal]) -> None:
         self._signals = signals
 
-    async def find_active(
-        self, ticker: str | None = None, min_confidence: float = 0.0
-    ) -> list[TradingSignal]:
-        return self._signals
+    async def find_active(self, page: int = 1, page_size: int = 50) -> list[TradingSignal]:
+        return self._signals[(page - 1) * page_size : page * page_size]
+
+
+def test_fake_signal_repository_has_the_real_signature() -> None:
+    """The old fake took filters the real one rejects, so the tool always answered []."""
+    real = inspect.signature(SignalRepository.find_active).parameters
+    assert list(inspect.signature(_FakeSignalRepository.find_active).parameters) == list(real)
+
+
+class _BrokenSignalRepository:
+    async def find_active(self, page: int = 1, page_size: int = 50) -> list[TradingSignal]:
+        raise ConnectionError("db down")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repository", [None, _BrokenSignalRepository()])
+async def test_get_signals_never_reports_a_failure_as_no_signals(
+    monkeypatch: pytest.MonkeyPatch, repository: object
+) -> None:
+    monkeypatch.setattr(MCPToolContext, "_instance", MCPToolContext(signal_repository=repository))
+    with pytest.raises((ValueError, ConnectionError)):
+        await get_signals()
+
+
+@pytest.mark.asyncio
+async def test_unwired_tools_do_not_answer_with_made_up_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(MCPToolContext, "_instance", MCPToolContext())
+    analysis = await analyze_ticker("005930")
+    assert (analysis.current_price, analysis.price_change_pct) == (None, None)
+    with pytest.raises(NotImplementedError):
+        await get_trade_history()
 
 
 @pytest.mark.asyncio

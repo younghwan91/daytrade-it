@@ -11,7 +11,7 @@
   `scripts/news_signal_daemon.sh` → `scripts/news_signal_poller.py`(`:72` 에서 `src` 를 `sys.path` 에 넣는다).
 - 실제로 이 경로가 쓰는 코드는 `application/{signals,news,trading}`, `infrastructure/{brokers,external,persistence}`,
   `interfaces/mcp/tools.py::execute_trade`, `shared/{killswitch,config,logging}` 뿐이다.
-- 나머지(FastAPI 라우터, `gptq` CLI, MCP stdio 서버, `PaperBroker`, `dart_client`·`openai_client`·`prompts`,
+- 나머지(FastAPI 라우터, `gptq` CLI, MCP stdio 서버, `dart_client`·`openai_client`·`prompts`,
   `infrastructure/persistence` 의 `trading_signals` 밖 테이블)는 미국 시스템 `gpt-quant-v2` 에서 물려받은 골격이고
   라이브 호출자가 없다. websocket·Redis messaging·ML·CQRS 골격과 Polygon·Tiingo 클라이언트는 #14 에서 지웠다.
   예외: `application/handlers/backtest.py` 는 MCP `backtest` 도구와 18:30 nightly 가 쓴다.
@@ -73,7 +73,7 @@
 | `application/replay` | `day_replay`(SimBroker 위에서 라이브 루프를 시간 이동 재생), `events`, `prev_close` | 연구 |
 | `application/research` | `forward_gate`(G1–G7 순수 함수) | 15:50 크론 |
 | `application/handlers` | `backtest`(core `run_replay`) | MCP `backtest`·nightly |
-| `infrastructure/brokers` | `BrokerInterface`+DTO(`base.py`), `KiwoomBroker`, `CorePaperBroker`, `SimBroker`(리플레이), `PaperBroker`(레거시), `factory` | 예 |
+| `infrastructure/brokers` | `BrokerInterface`+DTO(`base.py`), `KiwoomBroker`, `CorePaperBroker`, `SimBroker`(리플레이) | 예 |
 | `infrastructure/external` | `anthropic_client`, `toss_news_client`, `quant_airflow_db_client`, `dart_disclosure_db`(재수출); 연구용 `anthropic_batch`(Message Batches 제출·폴링·원장); 레거시 `dart_client`·`openai_client`·`prompts` | 앞 4개 |
 | `infrastructure/persistence` | SQLAlchemy async 모델(5 테이블), 저장소, `UnitOfWork`, `DatabaseManager` | `trading_signals` 만 |
 | `interfaces/mcp` | `tools.py`(도구 12개, `execute_trade` 가 라이브 주문 게이트), `mcp_server.py`(JSON-RPC stdio) | `execute_trade` 만 |
@@ -232,8 +232,7 @@ pydantic-settings(`shared/config/settings.py`, 아래 변수는 프로세스 환
 | `GPTQ_REDIS_` | `URL`, `MAX_CONNECTIONS`(10), `SOCKET_TIMEOUT`(5), `SOCKET_CONNECT_TIMEOUT`(5) |
 | `GPTQ_KRX_NEWS_` | `DART_API_KEY`, `TOSS_POLL_INTERVAL_SECONDS`(180), `DART_POLL_INTERVAL_SECONDS`(300), `TOSS_FAILURE_THRESHOLD`(3), `CIRCUIT_RESET_SECONDS`(600) |
 | `GPTQ_QUANT_AIRFLOW_DB_` | `HOST`, `PORT`(5432), `DBNAME`(kr_quant), `USER`(kr_quant), `PASSWORD`, `CONNECT_TIMEOUT`(5) |
-| `GPTQ_TRADING_` | `WINDOW_START`(09:00), `WINDOW_END`(15:30), `MAX_POSITION_SIZE`, `MIN_RISK_REWARD`, `MAX_DAILY_LOSS`, `POSITION_RISK_PERCENT`, `MIN_SIGNAL_CONFIDENCE`, `MIN_SENTIMENT_SCORE` — 라이브 사용처 없음 |
-| `GPTQ_` (broker) | `BROKER_TYPE`(paper), `KIWOOM_APP_KEY`, `KIWOOM_APP_SECRET`, `KIWOOM_ACCOUNT_NO`, `KIWOOM_IS_MOCK`(true); 레거시 `ALPACA_*` |
+| `GPTQ_KIWOOM_` | `IS_MOCK`(true) — poller 는 `runtime_env.py` 로 읽는다 |
 | `GPTQ_OPENAI_` | 레거시 `API_KEY`, `MODEL`, `TEMPERATURE`, `MAX_TOKENS`, `TIMEOUT` |
 | `GPTQ_` (server·log·ML·security·root) | `HOST`, `PORT`, `WORKERS`, `DEBUG`, `RELOAD`; `LOG_LEVEL`, `LOG_FORMAT`, `LOG_FILE`; `MLFLOW_TRACKING_URI`, `MODEL_REGISTRY_PATH`; `SECRET_KEY`, `CORS_ORIGINS`, `ALLOWED_HOSTS`; `ENV`, `APP_NAME` | <!-- pragma: allowlist secret -->
 

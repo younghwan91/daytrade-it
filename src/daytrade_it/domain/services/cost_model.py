@@ -3,8 +3,7 @@
 The model (증권거래세 + 위탁수수료 + slippage, tick-rounded fills) and its
 default rates now live in :mod:`krx_quant_core.costs.model`, shared with
 scalp-it, and are still the single source of truth for both the backtest
-engine (``application/handlers/backtest.py``) and paper trading
-(``infrastructure/brokers/paper_broker.py``). This module keeps the import
+engine (``application/handlers/backtest.py``) and ``scripts/demo_cost_wall.py``. This module keeps the import
 path callers here already use.
 
 Compatibility with this package:
