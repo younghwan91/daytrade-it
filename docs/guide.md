@@ -76,7 +76,7 @@ src/daytrade_it/
 | `KIWOOM_APP_KEY`, `KIWOOM_APP_SECRET` | — | 키움 REST 인증. poller 필수 |
 | `GPTQ_KIWOOM_IS_MOCK` | `true` | 키움 모의 서버 사용. 실서버는 `false` |
 | `GPTQ_DATABASE_URL` | 로컬 gptquant | 신호 저장 DB(asyncpg). poller 필수 |
-| `KR_QUANT_DB` / `GPTQ_QUANT_AIRFLOW_DB_*` | — | 시세 DB(quant-airflow, 읽기 전용) |
+| `KR_QUANT_DB` / `GPTQ_QUANT_AIRFLOW_DB_*` | — | 시세 DB(읽기 전용). poller 필수. `quant-airflow` 가 채운 DB 이며 위 Docker DB 와 다릅니다. 진입 검사는 `scalp-it` 이 만드는 `../scalp-it/data/dart.db` 도 읽습니다 |
 | `GPTQ_KRX_NEWS_TOSS_POLL_INTERVAL_SECONDS` | `180` | Toss 폴링 간격(운영 데몬은 20) |
 | `DAYTRADE_NEWS_PREFILTER` | 꺼짐 | 제목·종목 수 프리필터(운영 데몬은 켬) |
 

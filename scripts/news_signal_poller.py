@@ -83,7 +83,7 @@ from daytrade_it.application.news.judgment_schema import (
 )
 from daytrade_it.application.news.mention_prefilter import skip_reason
 from daytrade_it.application.signals.entry_filter import REGULAR_CLOSE_FROM
-from daytrade_it.application.signals.news_entry import build_entry_candidate
+from daytrade_it.application.signals.news_entry import build_entry_candidate, tradable_tickers
 from daytrade_it.application.trading.auto_trader import AutoTrader, rank_batch
 from daytrade_it.domain.entities.news import NewsArticle
 from daytrade_it.domain.services.signal_generator import SignalConfig, SignalGenerator
@@ -677,14 +677,8 @@ async def process_article(
         **deps: ``toss_detail`` (``detail_scraper()`` for the detail fetch) plus the remaining
             ``process_pair`` keyword arguments.
     """
-    # Published before the previous session closed: that session already
-    # had the chance to trade it, and the eval never measured such articles
-    # (every labeled pair traded on its first session after publication).
-    if article.published_at < stale_before:
-        return
-    if dt.datetime.now(KST) >= expires_at:
-        return
-    known = [(t, stocks[t.value]) for t in article.tickers if t.value in stocks]
+    # The same filter as the replay's (stale article, closed window, unknown stock).
+    known = tradable_tickers(article, stocks, stale_before, expires_at, dt.datetime.now(KST))
     if not known:
         return
     judgments = typing.cast(JudgmentLog, deps["judgments"])
@@ -975,7 +969,9 @@ async def _run_locked(
                 # 있는 아카이브 날짜가 09-14, 09-15 이틀뿐이라 모든 판단이 거기서
                 # 막힌다. 멈춘 날을 데이터 없는 날로 버리지 않기 위한 구분이다.
                 stop_now = (
-                    kill_switch_active() if paper_seen is None else PAPER_KILL_SWITCH_PATH.exists()
+                    kill_switch_active()
+                    if paper_seen is None
+                    else stop_file_active(PAPER_KILL_SWITCH_PATH)
                 )
                 if stop_now:
                     if not kill_logged:

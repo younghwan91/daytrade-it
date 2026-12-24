@@ -244,8 +244,8 @@ pydantic-settings(`shared/config/settings.py`, 아래 변수는 프로세스 환
 | 패키지 | 핀 | 쓰는 곳 |
 |---|---|---|
 | `krx-quant-core` | `pyproject.toml` 에 정확한 버전 고정 | 비용·호가·리스크 게이트·세션 경계·킬스위치·호스트 가드·`InstanceLock`·종이 체결·`run_replay`·`kqc nightly` |
-| `kiwoom-client` | `>=0.4.0` | `kiwoom_broker.py`, `brokers/factory.py`, poller, preopen |
-| `krx-news-client` | `>=0.4.0` | `toss_news_client.py`, `dart_client.py` |
+| `kiwoom-client` | `>=0.4.0` | `kiwoom_broker.py`, poller, preopen |
+| `krx-news-client` | `>=0.7.0` | `toss_news_client.py`, `dart_client.py` |
 | `httpx` | | Anthropic 판정, Toss 본문, 레거시 클라이언트 |
 | `psycopg2-binary` | | `quant_airflow_db_client`, 평가 스크립트 |
 | `sqlalchemy[asyncio]`, `asyncpg`, `alembic` | | `infrastructure/persistence`, poller |

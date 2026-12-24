@@ -76,7 +76,7 @@ Settings split into `GPTQ_`-prefixed environment variables (`shared/config/setti
 | `KIWOOM_APP_KEY`, `KIWOOM_APP_SECRET` | — | Kiwoom REST auth; required by poller |
 | `GPTQ_KIWOOM_IS_MOCK` | `true` | Use Kiwoom mock server (`false` for live) |
 | `GPTQ_DATABASE_URL` | local gptquant | Signal store DB (`asyncpg`); required by poller |
-| `KR_QUANT_DB` / `GPTQ_QUANT_AIRFLOW_DB_*` | — | Market data DB (`quant-airflow`, read-only) |
+| `KR_QUANT_DB` / `GPTQ_QUANT_AIRFLOW_DB_*` | — | Market data DB (read-only). Required by the poller. Filled by `quant-airflow`; not the Docker DB above. Entry checks also read `../scalp-it/data/dart.db`, which `scalp-it` builds |
 | `GPTQ_KRX_NEWS_TOSS_POLL_INTERVAL_SECONDS` | `180` | Toss polling interval (production daemon uses `20`) |
 | `DAYTRADE_NEWS_PREFILTER` | off | Title and ticker-count prefilter (production daemon enables) |
 

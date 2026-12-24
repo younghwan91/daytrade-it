@@ -54,8 +54,9 @@ def tradable_tickers(
 ) -> list[tuple[Ticker, StockInfo]]:
     """Tagged tickers the daemon would judge: known stock, fresh article, session open.
 
-    Mirrors `news_signal_poller.process_article`: published before the previous
-    session closed means that session already had the chance to trade it.
+    Used by both `news_signal_poller.process_article` and the replay. Published before the
+    previous session closed means that session already had the chance to trade it, and the
+    eval never measured such articles.
 
     Args:
         article: The news article with its tagged tickers.
