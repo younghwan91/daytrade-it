@@ -7,7 +7,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from daytrade_it.domain.value_objects.ticker import Ticker
 from daytrade_it.interfaces.api.dependencies import (
@@ -42,10 +42,7 @@ class PositionResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        """Pydantic config: allow construction from ORM/entity attributes."""
-
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class PortfolioOverview(BaseModel):
