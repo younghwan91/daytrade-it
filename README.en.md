@@ -20,7 +20,7 @@ Judges Toss news and DART disclosures with Anthropic Claude Haiku, and validates
 </div>
 
 > **Status — real-money trading is stopped.** Live entries have been halted since 2026-09-17 (kill switch `data/live_STOP`);
-> the daemon only records judgments and a paper ledger.
+> the news daemon, which then only kept judgments and a paper ledger, has been off since 2026-12-11 because Toss blocks its news API.
 > Measurements indexed in [`docs/research/`](docs/research/README.md) show **no edge over round-trip costs (about 36.7 bp)** for this way of trading news.
 > Closed hypotheses, pre-registrations, and the forward gate are documented there. Treat this repository as a research record and reference implementation, not a profitable strategy.
 

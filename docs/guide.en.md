@@ -37,13 +37,13 @@ uv run gptq trade --paper
 ```
 src/daytrade_it/
 ├── domain/          # entities, value objects, services (RiskGate, RiskManager, costs, ticks)
-├── application/     # commands/queries/handlers, signals, trading, replay, news, ML
+├── application/     # commands/queries/handlers, signals, trading, replay, news
 ├── infrastructure/  # external integrations (Toss, DART, Anthropic, quant-airflow DB), brokers, persistence
-├── interfaces/      # api (FastAPI), cli (Typer), mcp, websocket
+├── interfaces/      # api (FastAPI), cli (Typer), mcp
 └── shared/          # settings, logging, errors
 ```
 
-Every order must pass `RiskManager.validate_trade()` before reaching `KiwoomBroker.place_order()`. On buy entries, the risk gate checks material disclosures for the ticker over the past 7 days and blocks entry if the data file is missing or stale.
+Every entry order must pass `RiskManager.validate_trade()` before it reaches the broker. Exits and add-ons (off by default) do not go through it, because exits must still run while trading is stopped. On buy entries, the risk gate checks material disclosures for the ticker over the past 7 days and blocks entry if the data file is missing or stale.
 
 Origin: redeveloped for Korean equities from the retired US equities system `gpt-quant-v2`.
 
@@ -82,7 +82,7 @@ Settings split into `GPTQ_`-prefixed environment variables (`shared/config/setti
 | `GPTQ_KRX_NEWS_TOSS_POLL_INTERVAL_SECONDS` | `180` | Toss polling interval (production daemon uses `20`) |
 | `DAYTRADE_NEWS_PREFILTER` | off | Title and ticker-count prefilter (production daemon enables) |
 
-Inject credentials (Kiwoom keys/secrets, DART key, Anthropic key, DB DSNs) strictly via environment variables and never commit a populated `.env`. `GPTQ_BROKER_TYPE` is `paper` or `kiwoom`, with the Kiwoom mock-trading flag enabled by default.
+Inject credentials (Kiwoom keys/secrets, DART key, Anthropic key, DB DSNs) strictly via environment variables and never commit a populated `.env`. The Kiwoom mock-trading flag is enabled by default.
 
 Trading caps (1 share per ticker, 5 concurrent tickers, 10 trades/day, 09:00:30–14:30 entries, 15:00 exit, +3% chase block) are code constants rather than settings (`application/trading/auto_trader.py` `TradingLimits`, `application/signals/entry_filter.py`).
 
