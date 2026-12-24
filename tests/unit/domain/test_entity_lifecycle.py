@@ -286,6 +286,7 @@ def test_signal_direction_and_confidence_helpers() -> None:
     sell = _signal(direction="SELL", confidence=Confidence(value=0.5))
     assert sell.is_bearish
     assert not sell.is_high_confidence
+    assert _signal(confidence=Confidence(value=0.7)).is_high_confidence  # D-02: ">= 0.7"
 
 
 def test_signal_has_risk_metrics_needs_all_three() -> None:

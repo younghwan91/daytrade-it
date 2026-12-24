@@ -101,7 +101,7 @@ class TradingSignal(Entity):
     @property
     def is_high_confidence(self) -> bool:
         """Check if signal has high confidence (>= 0.7)."""
-        return self.confidence.value >= Decimal("0.7")
+        return self.confidence.value >= 0.7
 
     def has_risk_metrics(self) -> bool:
         """Check if signal has risk metrics calculated.

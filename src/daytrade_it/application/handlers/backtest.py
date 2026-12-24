@@ -490,7 +490,7 @@ class _SignalStrategy:
 
     Per bar: cancel this ticker's unfilled order, ask for a signal given the
     current core-book position, and place a limit at the bar's close (BUY:
-    10% of cash; SELL: the whole position). Records one equity point per day.
+    10% of the cash not reserved by other resting buys; SELL: the whole position). Records one equity point per day.
     """
 
     def __init__(
@@ -557,7 +557,12 @@ class _SignalStrategy:
         price = int(ev.close)
         action = signal["action"] if signal else None
         if action == "BUY" and holding is None and price > 0:
-            qty = int(cash * 0.1 / price)
+            # Buys resting in other tickers can all fill: without reserving them, many
+            # same-day signals bought more than the account's cash.
+            reserved = sum(
+                o.remaining * o.price for o in oms.broker.open_orders() if o.side == "buy"
+            )
+            qty = int((cash - reserved) * 0.1 / price)
             if qty > 0:
                 oms.buy(ev.code, qty, price, ref_price=ev.close)
         elif action == "SELL" and holding is not None:
@@ -604,9 +609,13 @@ class _SignalStrategy:
             last = ctx.last.get(code)
             close = last.close if isinstance(last, Bar) else h.avg_price
             equity += h.qty * (close - h.avg_price)
-        self._peak = max(self._peak, equity)
-        drawdown = (self._peak - equity) / self._peak if self._peak > 0 else 0
         day = datetime.combine(ev.ts.date(), time.min, tzinfo=UTC)
+        if self._by_date and day.isoformat() not in self._by_date:
+            # Only a finished day's equity can be the peak. While the day's bars arrive one
+            # ticker at a time, equity mixes today's closes with yesterday's.
+            self._peak = max(self._peak, self.equity_curve[-1]["equity"])
+        peak = max(self._peak, equity)
+        drawdown = (peak - equity) / peak if peak > 0 else 0
         self._by_date[day.isoformat()] = {
             "date": day.isoformat(),
             "equity": equity,

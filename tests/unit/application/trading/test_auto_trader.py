@@ -34,6 +34,8 @@ from daytrade_it.infrastructure.brokers.base import (
 from daytrade_it.shared.errors import BrokerError, OrderNotFoundError, OrderRejectedError
 from daytrade_it.shared.jsonl import read_jsonl
 
+_REAL_DISCLOSURE_BLOCKS = auto_trader._disclosure_blocks  # the fixture below stubs it
+
 
 class Clock:
     def __init__(self, hhmm: str) -> None:
@@ -622,6 +624,23 @@ async def test_cash_check_counts_todays_open_entries(tmp_path: Path) -> None:
     await trader.enter(_signal("005930"))  # 70,100 committed
     await trader.enter(_signal("000660"))  # 120,000 - 70,100 < 70,801 -> refused
     assert [o.ticker for o in broker.orders] == ["005930"]
+
+
+async def test_cash_check_releases_an_entry_cancelled_unfilled(tmp_path: Path) -> None:
+    broker, clock = FakeBroker(), Clock("10:00")
+    cash = Account(
+        account_id="a",
+        cash=Decimal("120000"),
+        buying_power=Decimal("120000"),
+        equity=Decimal("120000"),
+    )
+    broker.get_account = lambda: cash  # type: ignore[method-assign]
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal("005930"))
+    clock.advance(minutes=6)
+    trader.manage()  # past the TTL: cancelled with nothing bought
+    await trader.enter(_signal("000660"))
+    assert [o.ticker for o in broker.orders] == ["005930", "000660"]
 
 
 async def test_flatten_starts_at_1500_and_retries_every_minute_with_deeper_limits(
@@ -1399,6 +1418,17 @@ def _poller_tick(trader: AutoTrader) -> dict[str, int] | None:
     return trader._own_holdings()
 
 
+async def test_held_tickers_after_manage_cost_no_second_positions_call(tmp_path: Path) -> None:
+    """The pin refresh repeated manage()'s holdings call on every tick (~710 a day)."""
+    broker, clock = _CountingBroker(), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal())
+    broker.fill("0000001", "005930")
+    broker.position_calls = 0
+    trader.manage()
+    assert (trader.last_held, broker.position_calls) == ({"005930"}, 1)
+
+
 @pytest.mark.parametrize("hhmm", ["10:00", "15:10"])
 def test_no_entry_day_tick_does_not_read_positions(tmp_path: Path, hhmm: str) -> None:
     """#26: with nothing bought today the answer is {} -- no positions lookup per tick."""
@@ -1445,3 +1475,100 @@ def test_damaged_day_without_restored_entry_still_reads_positions(tmp_path: Path
     broker.position_calls = 0
     assert trader._own_holdings() == {}  # nothing restored as ours: never sold
     assert broker.position_calls == 1
+
+
+# -- ledger that cannot be written ------------------------------------------------
+
+
+@pytest.fixture
+def disk(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+    """`disk["full"] = True` makes every ledger append raise ENOSPC."""
+    state = {"full": False}
+    append = auto_trader.append_jsonl_line
+
+    def maybe(path: Path, line: str) -> None:
+        if state["full"]:
+            raise OSError(28, "No space left on device")
+        append(path, line)
+
+    monkeypatch.setattr(auto_trader, "append_jsonl_line", maybe)
+    return state
+
+
+async def test_unwritten_entry_is_not_ordered_twice(tmp_path: Path, disk: dict[str, bool]) -> None:
+    """The append raised before the entry was known in memory, so each signal bought again."""
+    broker, clock = FakeBroker(), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    trader._ensure_day()
+    trader._ensure_baseline()
+    disk["full"] = True
+    for ticker in ("005930", "005930", "000660"):
+        await trader.enter(_signal(ticker))
+    assert [o.ticker for o in broker.orders] == ["005930"]
+
+    clock.advance(minutes=30)  # the order is still tracked: cancelled at its TTL
+    trader.manage()
+    assert broker.cancelled == ["0000001"]
+
+    disk["full"] = False
+    trader.manage()
+    assert _events(tmp_path) == ["baseline", "entry_submitted", "entry_cancelled"]
+    await trader.enter(_signal("000660"))  # written again: entries resume
+    assert [o.ticker for o in broker.orders] == ["005930", "000660"]
+
+
+async def test_no_entry_when_the_baseline_cannot_be_written(
+    tmp_path: Path, disk: dict[str, bool]
+) -> None:
+    broker = FakeBroker()
+    disk["full"] = True
+    await _trader(tmp_path, broker, Clock("10:00")).enter(_signal())
+    assert broker.orders == []
+
+
+async def test_a_ledger_error_of_any_kind_does_not_stop_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only OSError was caught, so another error made every manage() raise before exits."""
+    broker, clock = FakeBroker(), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal())
+    broker.fill("0000001", "005930")
+
+    def broken(path: Path, line: str) -> None:
+        raise ValueError("not an OSError")
+
+    monkeypatch.setattr(auto_trader, "append_jsonl_line", broken)
+    clock.now = clock.now.replace(hour=15, minute=19)
+    trader.manage()
+    assert [o.side for o in broker.orders] == [OrderSide.BUY, OrderSide.SELL]
+
+
+async def test_unwritten_exit_is_not_sold_twice(tmp_path: Path, disk: dict[str, bool]) -> None:
+    broker, clock = FakeBroker(), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal())
+    broker.fill("0000001", "005930")
+    disk["full"] = True
+    clock.now = clock.now.replace(hour=15, minute=19)
+    trader.manage()
+    clock.advance(seconds=30)
+    trader.manage()
+    assert [o.side for o in broker.orders] == [OrderSide.BUY, OrderSide.SELL]
+
+
+async def test_daily_entry_cap_refuses_the_next_ticker(tmp_path: Path) -> None:
+    broker = FakeBroker()
+    trader = _trader(tmp_path, broker, Clock("10:00"), limits=TradingLimits(max_entries_per_day=1))
+    await trader.enter(_signal("005930"))
+    await trader.enter(_signal("000660"))
+    assert [o.ticker for o in broker.orders] == ["005930"]
+
+
+def test_add_on_disclosure_check_fails_closed_without_the_dart_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from daytrade_it.interfaces.mcp import tools
+
+    monkeypatch.setattr(tools, "_DART_DB_PATH", tmp_path / "missing.db")
+    assert _REAL_DISCLOSURE_BLOCKS("005930") is True

@@ -6,6 +6,8 @@ import datetime as dt
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts" / "research"))
 
 from backtest_smoke import TICKERS, run_smoke  # noqa: E402
@@ -88,3 +90,18 @@ def test_db_args_come_from_kr_quant_db_when_set() -> None:
         "user": "u",
         "password": "p@ss",  # pragma: allowlist secret
     }
+
+
+async def test_smoke_fails_when_there_is_nothing_to_backtest() -> None:
+    """A nightly run with stale bars, or with every row dropped, must not exit 0 as 0 trades."""
+    db = _FakeDB()
+    handler = BacktestHandler(market_data_client=db)  # type: ignore[arg-type]
+    with pytest.raises(SystemExit, match="stop at"):
+        await run_smoke(handler, db, today=db.days[-1] + dt.timedelta(days=30))
+
+    # From 2026-09-14 rows need regular-session minute bars; without any, all are dropped.
+    first = dt.date(2026, 9, 14)
+    db.days = [first + dt.timedelta(days=i) for i in range(40)]
+    db.get_regular_session_daily_bars = lambda *_a, **_kw: []  # type: ignore[attr-defined]
+    with pytest.raises(SystemExit, match="no usable bars"):
+        await run_smoke(handler, db, today=db.days[-1])
