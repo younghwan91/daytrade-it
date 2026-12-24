@@ -7,7 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field, HttpUrl, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
 
 from daytrade_it.domain.value_objects.sentiment import SentimentLabel
 from daytrade_it.domain.value_objects.ticker import Ticker
@@ -51,10 +51,7 @@ class NewsArticleResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        """Pydantic config: allow construction from ORM/entity attributes."""
-
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class NewsAnalyzeRequest(BaseModel):

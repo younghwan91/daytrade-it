@@ -22,7 +22,7 @@ import sys
 import traceback
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import IntEnum
 from typing import Any
 
@@ -563,9 +563,9 @@ class MCPServer:
             request: Parsed request (unused).
 
         Returns:
-            ``{"status": "ok", "timestamp": <naive UTC ISO-8601 string>}``.
+            ``{"status": "ok", "timestamp": <UTC ISO-8601 string>}``.
         """
-        return {"status": "ok", "timestamp": datetime.utcnow().isoformat()}
+        return {"status": "ok", "timestamp": datetime.now(UTC).isoformat()}
 
     async def _handle_shutdown(self, request: MCPRequest) -> dict[str, Any]:
         """Handle shutdown request.
