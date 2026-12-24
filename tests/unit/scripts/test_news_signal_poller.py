@@ -1103,3 +1103,21 @@ async def test_one_article_cannot_stop_trading_with_unparseable_answers(
             paper_seen=set(),
         )
     assert p.PAPER_KILL_SWITCH_PATH.exists() is stopped
+
+
+def test_replay_repeats_the_live_session_times_and_cap() -> None:
+    """The copies are deliberate: a past day keeps the rule it traded under.
+
+    A live value that changes fails here. Give the replay a dated value for the days
+    before the change (as `REGULAR_CLOSE_FROM` does), then update this test.
+    """
+    import news_signal_poller as poller
+
+    from daytrade_it.application.replay import day_replay, events
+    from daytrade_it.application.signals import entry_filter
+    from daytrade_it.application.trading.auto_trader import TradingLimits
+
+    first_poll = TradingLimits().entry_start
+    assert poller.FIRST_POLL == day_replay.FIRST_POLL == events.FIRST_POLL == first_poll
+    assert poller.SESSION_CLOSE == day_replay.SESSION_CLOSE
+    assert entry_filter.MAX_PRE_ENTRY_MOVE == day_replay.DEFAULT_MAX_PRE_ENTRY_MOVE

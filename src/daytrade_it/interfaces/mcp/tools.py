@@ -62,8 +62,8 @@ class TickerAnalysis(BaseModel):
     ticker: str
     name: str
     exchange: str
-    current_price: Decimal
-    price_change_pct: float
+    current_price: Decimal | None  # None: no connected broker to ask
+    price_change_pct: float | None = None  # no source for the previous close yet
     sentiment: dict | None = None
     recent_news: list[dict] = Field(default_factory=list)
     signals: list[dict] = Field(default_factory=list)
@@ -395,7 +395,7 @@ class MCPToolContext:
         Args:
             openai_client: OpenAI client (only reported in ``get_system_status``).
             signal_repository: Trading-signal repository (``find_active``, ``get_by_id``).
-            trade_repository: Trade repository (``find_by_filters``).
+            trade_repository: Trade repository (only reported in ``get_system_status``).
             news_repository: News repository (only reported in ``get_system_status``).
             position_repository: Position repository (stored, currently unused).
             broker: Broker adapter used for quotes, account, positions and orders.
@@ -461,6 +461,7 @@ class MCPToolContext:
         return int(time.time() - self._start_time)
 
 
+_SIGNAL_PAGE_SIZE = 200
 _BROKER_ORDER_NAMESPACE = UUID("5b0d2f5e-3c1a-4e8a-9f3e-6a2b7c1d9e40")
 
 
@@ -490,6 +491,26 @@ def _get_context() -> MCPToolContext:
     return MCPToolContext.get_instance()
 
 
+async def _active_signals(repository: Any, ticker: str | None) -> list[Any]:
+    """Every unexpired signal, read page by page, optionally of one ticker.
+
+    Args:
+        repository: ``SignalRepository``; its ``find_active`` pages but does not filter.
+        ticker: KRX 6-digit code, or None for all.
+
+    Returns:
+        Signals in repository order.
+    """
+    found: list[Any] = []
+    page = 1
+    while True:
+        batch = await repository.find_active(page=page, page_size=_SIGNAL_PAGE_SIZE)
+        found.extend(s for s in batch if ticker is None or s.ticker.value == ticker)
+        if len(batch) < _SIGNAL_PAGE_SIZE:
+            return found
+        page += 1
+
+
 # =============================================================================
 # Tool Implementations
 # =============================================================================
@@ -510,8 +531,9 @@ async def analyze_ticker(
     Returns comprehensive analysis including current price, recent news
     with sentiment scores, and any active trading signals.
 
-    Broker and repository errors are swallowed: the price stays 0 and the signal list
-    empty. ``recent_news`` and ``sentiment`` are always empty (no KRX news source is wired
+    Without a connected broker the price is None; without a signal repository the signal
+    list is empty. A failing broker or repository raises, so a failure is never read as
+    "no price" or "no signals". ``recent_news`` and ``sentiment`` are always empty (no KRX news source is wired
     into the MCP layer), ``name`` is the ticker and ``exchange`` is ``"UNKNOWN"``.
 
     Args:
@@ -527,17 +549,13 @@ async def analyze_ticker(
     ticker = ticker.upper().strip()
 
     # Get current price from broker
-    current_price = Decimal("0")
-    price_change_pct = 0.0
+    current_price: Decimal | None = None
     name = ticker
     exchange = "UNKNOWN"
 
     if ctx.broker and ctx.broker.is_connected:
-        try:
-            quote = ctx.broker.get_quote(ticker)
-            current_price = quote.last_price or quote.mid_price
-        except Exception:
-            pass
+        quote = ctx.broker.get_quote(ticker)
+        current_price = quote.last_price or quote.mid_price
 
     # No KRX news source is wired into the MCP layer yet (see get_news()),
     # so recent_news/sentiment stay empty.
@@ -547,31 +565,26 @@ async def analyze_ticker(
     # Get active signals
     signals: list[dict] = []
     if include_signals and ctx.signal_repository:
-        try:
-            active_signals = await ctx.signal_repository.find_active(ticker=ticker)
-            for sig in active_signals:
-                signals.append(
-                    {
-                        "id": str(sig.id),
-                        "direction": sig.direction.value,
-                        "confidence": sig.confidence.value,
-                        "source": sig.source.value,
-                        "predicted_return": float(sig.predicted_return)
-                        if sig.predicted_return
-                        else None,
-                        "expires_at": sig.expires_at.isoformat(),
-                    }
-                )
-            ctx.update_last_signal_time()
-        except Exception:
-            pass
+        for sig in await _active_signals(ctx.signal_repository, ticker):
+            signals.append(
+                {
+                    "id": str(sig.id),
+                    "direction": sig.direction.value,
+                    "confidence": sig.confidence.value,
+                    "source": sig.source.value,
+                    "predicted_return": float(sig.predicted_return)
+                    if sig.predicted_return
+                    else None,
+                    "expires_at": sig.expires_at.isoformat() if sig.expires_at else None,
+                }
+            )
+        ctx.update_last_signal_time()
 
     return TickerAnalysis(
         ticker=ticker,
         name=name,
         exchange=exchange,
         current_price=current_price,
-        price_change_pct=price_change_pct,
         sentiment=sentiment_summary,
         recent_news=recent_news,
         signals=signals,
@@ -596,10 +609,9 @@ async def get_news(
 
     NOT WIRED TO A REAL SOURCE (whole-branch review finding #2): the old
     US-market news implementation has been deleted from the codebase (see
-    ``mcp_server.py::create_server``). The actual news sources for this KRX
-    system -- ``infrastructure/external/toss_news_client.py`` and
-    ``dart_client.py``, run live by ``scripts/news_signal_poller.py`` --
-    have zero MCP-layer consumers. Always raises until that wiring is
+    ``mcp_server.py::create_server``). The actual news source of this KRX
+    system, ``infrastructure/external/toss_news_client.py`` run by
+    ``scripts/news_signal_poller.py``, has no MCP-layer consumer. Always raises until that wiring is
     done -- see ``PLAN.md``'s Phase 1 Results / Task 7 and Phase 6 Results
     for the tracked gap.
 
@@ -617,8 +629,8 @@ async def get_news(
     """
     raise NotImplementedError(
         "get_news() is not wired to a real news source -- Toss/DART "
-        "(infrastructure/external/toss_news_client.py, dart_client.py, "
-        "news_poller.py, Task 7) have zero MCP-layer consumers yet. See "
+        "(infrastructure/external/toss_news_client.py, "
+        "run by scripts/news_signal_poller.py) has no MCP-layer consumer yet. See "
         "PLAN.md Phase 1 Results / Task 7 and Phase 6 Results."
     )
 
@@ -680,11 +692,11 @@ async def get_signals(
 
     Returns signals that haven't expired, filtered by the specified criteria.
 
-    Repository errors are swallowed and yield whatever was collected so far (usually an
-    empty list); no signal repository also yields an empty list.
+    Raises when no signal repository is wired or the lookup fails: an empty list always
+    means that no signal matched.
 
     Args:
-        min_confidence: Minimum confidence 0.0-1.0, passed to the repository.
+        min_confidence: Minimum confidence 0.0-1.0.
         ticker: Optional KRX 6-digit code; upper-cased and stripped.
         direction: Optional ``BUY``/``SELL`` filter (case-insensitive).
         limit: Maximum number of signals returned.
@@ -693,53 +705,32 @@ async def get_signals(
         Active signals in repository order, at most ``limit``.
     """
     ctx = _get_context()
-    results: list[Signal] = []
-
     if not ctx.signal_repository:
-        return results
+        raise ValueError("Signal repository not available")
 
-    try:
-        # Normalize ticker
-        ticker_filter = ticker.upper().strip() if ticker else None
-
-        # Get active signals from repository
-        active_signals = await ctx.signal_repository.find_active(
-            ticker=ticker_filter,
-            min_confidence=min_confidence,
+    ticker_filter = ticker.upper().strip() if ticker else None
+    matches = [
+        s
+        for s in await _active_signals(ctx.signal_repository, ticker_filter)
+        if s.confidence.value >= min_confidence
+        and (direction is None or s.direction.value == direction.upper())
+    ]
+    ctx.update_last_signal_time()
+    return [
+        Signal(
+            id=sig.id,
+            ticker=sig.ticker.value,
+            direction=sig.direction.value,
+            confidence=sig.confidence.value,
+            source=sig.source.value,
+            predicted_return=float(sig.predicted_return) if sig.predicted_return else None,
+            predicted_drawdown=float(sig.predicted_drawdown) if sig.predicted_drawdown else None,
+            risk_reward_ratio=float(sig.risk_reward_ratio) if sig.risk_reward_ratio else None,
+            expires_at=sig.expires_at,
+            created_at=sig.created_at,
         )
-
-        # Filter by direction if specified
-        if direction:
-            direction_upper = direction.upper()
-            active_signals = [s for s in active_signals if s.direction.value == direction_upper]
-
-        # Limit results
-        for sig in active_signals[:limit]:
-            results.append(
-                Signal(
-                    id=sig.id,
-                    ticker=sig.ticker.value,
-                    direction=sig.direction.value,
-                    confidence=sig.confidence.value,
-                    source=sig.source.value,
-                    predicted_return=float(sig.predicted_return) if sig.predicted_return else None,
-                    predicted_drawdown=float(sig.predicted_drawdown)
-                    if sig.predicted_drawdown
-                    else None,
-                    risk_reward_ratio=float(sig.risk_reward_ratio)
-                    if sig.risk_reward_ratio
-                    else None,
-                    expires_at=sig.expires_at,
-                    created_at=sig.created_at,
-                )
-            )
-
-        ctx.update_last_signal_time()
-
-    except Exception:
-        pass
-
-    return results
+        for sig in matches[:limit]
+    ]
 
 
 def _default_risk_manager() -> Any:
@@ -1277,54 +1268,21 @@ async def get_trade_history(
 
     Returns list of trades with entry/exit prices, P&L, and status.
 
-    Repository errors are swallowed and yield whatever was collected so far; no trade
-    repository yields an empty list.
+    NOT WIRED TO A REAL SOURCE: no repository offers this query. The trader records its
+    orders and fills in ``data/auto_trader[_paper]/<date>.jsonl``.
 
     Args:
-        ticker: Optional KRX 6-digit code; upper-cased and stripped.
-        status: Optional status filter passed to the repository as-is.
-        limit: Maximum number of trades, passed to the repository.
+        ticker: Optional KRX 6-digit code (unused).
+        status: Optional status filter (unused).
+        limit: Maximum number of trades (unused).
 
-    Returns:
-        Trade records in repository order.
+    Raises:
+        NotImplementedError: Always.
     """
-    ctx = _get_context()
-    results: list[TradeHistoryItem] = []
-
-    if not ctx.trade_repository:
-        return results
-
-    try:
-        # Normalize filters
-        ticker_filter = ticker.upper().strip() if ticker else None
-
-        # Query trades
-        trades = await ctx.trade_repository.find_by_filters(
-            ticker=ticker_filter,
-            status=status,
-            limit=limit,
-        )
-
-        for trade in trades:
-            results.append(
-                TradeHistoryItem(
-                    id=trade.id,
-                    ticker=trade.ticker.value,
-                    direction=trade.direction.value,
-                    quantity=int(trade.quantity),
-                    entry_price=trade.entry_price,
-                    exit_price=trade.exit_price,
-                    realized_pnl=trade.realized_pnl,
-                    status=trade.status.value,
-                    created_at=trade.created_at,
-                    closed_at=trade.closed_at,
-                )
-            )
-
-    except Exception:
-        pass
-
-    return results
+    raise NotImplementedError(
+        "Trade history is not wired into the MCP server. The trader's ledger is "
+        "data/auto_trader[_paper]/<date>.jsonl."
+    )
 
 
 def _default_backtest_handler() -> Any:
@@ -1554,16 +1512,15 @@ async def get_system_status() -> SystemStatus:
     # ctx.tiingo_client was set, implying a live, connected market-data
     # source -- but that client was US market data/news, not this system's
     # actual KRX market, and it has since been deleted from the codebase.
-    # The Toss/DART news clients (infrastructure/external/toss_news_client.py,
-    # dart_client.py; run live by scripts/news_signal_poller.py) have zero
-    # MCP-layer consumers -- see PLAN.md Phase 1 Results / Task 7 and
+    # The Toss news client (infrastructure/external/toss_news_client.py, run
+    # by scripts/news_signal_poller.py) has no MCP-layer consumer -- see PLAN.md Phase 1 Results / Task 7 and
     # Phase 6 Results. Report this honestly rather than claiming a connected
     # source that isn't the market this system trades.
     components["krx_news_market_data"] = {
         "status": "not_wired",
         "type": "market_data",
         "detail": (
-            "Toss/DART poller (infrastructure/external/news_poller.py) "
+            "The Toss poller (scripts/news_signal_poller.py) "
             "exists but has no MCP-layer consumer; get_news()/"
             "get_price_history() raise NotImplementedError. See PLAN.md "
             "Phase 6 Results."

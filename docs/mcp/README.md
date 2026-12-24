@@ -34,10 +34,10 @@ an `MCPToolContext` with those objects, as `AutoTrader` does for `execute_trade`
 | `backtest` | Works with a market database (`GPTQ_QUANT_AIRFLOW_DB_*`) on the host that `krx-quant-core` allows. Costs and data are real; the strategy is a demo volume-momentum rule, so the result carries `strategy_is_placeholder: true`. |
 | `get_system_status` | Works. Reports which components are missing. |
 | `list_models` | Works. Lists `models/*/metadata.joblib`; the ML stack was removed, so it is normally empty. |
-| `analyze_ticker` | Answers with price 0 and empty news. Prices and signals need wiring (broker, signal repository). |
-| `get_signals` | Needs wiring (signal repository); without it the list is empty. |
+| `analyze_ticker` | Answers with a null price and empty news. Prices and signals need wiring (broker, signal repository). |
+| `get_signals` | Needs wiring (signal repository); without it the call is an error. |
 | `get_portfolio` | Needs wiring (broker). |
-| `get_trade_history` | Needs wiring (trade repository); without it the list is empty. |
+| `get_trade_history` | Not implemented; always returns an error. |
 | `execute_trade` | Needs wiring (signal repository, broker). |
 | `close_position` | Needs wiring (broker). |
 | `get_news` | Not implemented; always returns an error. |

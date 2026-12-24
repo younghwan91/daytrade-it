@@ -4,7 +4,8 @@
 
 Accepted. Supersedes the concrete-implementation list in
 [ADR-005](005-abstract-broker.md) (the abstract `BrokerInterface` itself is
-kept unchanged).
+kept unchanged). The broker factory, `BrokerSettings` and the old `PaperBroker` described
+below were removed in 2026-12: nothing selected a broker through them.
 
 ## Context
 
