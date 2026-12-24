@@ -183,6 +183,17 @@ class TestTossNewsClientDedup:
 
 
 class TestTossNewsClientFailures:
+    async def test_one_unmappable_article_does_not_lose_the_rest_of_the_poll(self) -> None:
+        """The whole batch is marked seen before mapping, so a raise lost every article in it."""
+        batch = [
+            make_krx_article(news_id="1"),
+            make_krx_article(news_id="2", title="x" * 5000),  # over the domain's title limit
+            make_krx_article(news_id="3"),
+        ]
+        client = TossNewsClient(scraper=FakeTossScraper(responses=[batch]))
+
+        assert [str(a.url)[-1] for a in await client.poll_once()] == ["1", "3"]
+
     async def test_scraper_exception_raises_toss_news_api_error(self) -> None:
         scraper = FakeTossScraper(responses=[RuntimeError("boom")])
         client = TossNewsClient(scraper=scraper)

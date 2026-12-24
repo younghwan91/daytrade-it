@@ -39,7 +39,9 @@ class FakeBatchServer:
         create_status: int = 200,
         retrieve_errors: int = 0,
         reverse_results: bool = True,
+        archived: bool = False,
     ) -> None:
+        self.archived = archived  # ended long ago: the server no longer has the results
         self.answer = answer
         self.polls_before_end = polls_before_end
         self.create_status = create_status
@@ -79,7 +81,10 @@ class FakeBatchServer:
                 json={
                     "id": batch_id,
                     "processing_status": "ended" if ended else "in_progress",
-                    "results_url": f"{RESULTS_HOST}/{batch_id}" if ended else None,
+                    "results_url": (
+                        f"{RESULTS_HOST}/{batch_id}" if ended and not self.archived else None
+                    ),
+                    "archived_at": "2026-12-01T00:00:00Z" if self.archived else None,
                 },
             )
         if request.method == "GET" and url.startswith(RESULTS_HOST + "/"):
@@ -88,7 +93,12 @@ class FakeBatchServer:
             for entry in self.batches[batch_id]:
                 result = self.answer(entry)
                 if result is not None:
-                    lines.append(json.dumps({"custom_id": entry["custom_id"], "result": result}))
+                    lines.append(
+                        json.dumps(
+                            {"custom_id": entry["custom_id"], "result": result},
+                            ensure_ascii=False,
+                        )
+                    )
             if self.reverse_results:
                 lines.reverse()  # order must not matter: mapping is by custom_id
             return httpx.Response(200, text="\n".join(lines) + "\n")

@@ -112,17 +112,8 @@ sec "4) 테스트 베이스라인"
 # 같거나 줄면 통과 -- 누가 기존 실패를 고쳐도 점검이 거짓 FAIL 을 내지 않게 한다.
 KNOWN_FAILURES=31
 TEST_OUT=$(uv run pytest tests -q --no-cov 2>&1 | tail -1)
-FAILED_COUNT=$(echo "$TEST_OUT" | grep -oE '[0-9]+ failed' | grep -oE '[0-9]+' || echo 0)
-# 요약줄이 아예 없으면(pytest 가 안 돌았으면) "실패 0건"이 아니라 점검 불가다.
-if ! echo "$TEST_OUT" | grep -qE '[0-9]+ passed'; then
-    bad "pytest 요약을 읽지 못함 -- 테스트가 실행되지 않았다: ${TEST_OUT}"
-elif [ "$FAILED_COUNT" -gt "$KNOWN_FAILURES" ]; then
-    bad "테스트 실패 ${FAILED_COUNT}건 > 알려진 베이스라인 ${KNOWN_FAILURES}건 -- 새 회귀 의심"
-elif [ "$FAILED_COUNT" -gt 0 ]; then
-    warn "테스트 실패 ${FAILED_COUNT}건 (베이스라인 ${KNOWN_FAILURES}건 이하, 기존 e2e 의존성) -- 새 회귀 없음"
-else
-    ok "전체 테스트 통과"
-fi
+. scripts/shlib/pytest_summary_check.sh
+pytest_summary_check "$TEST_OUT" "$KNOWN_FAILURES"
 
 # ────────────────────────────────────────────────────── 5. 실계좌 조회(읽기 전용)
 sec "5) 실계좌 조회 (읽기 전용 -- 주문 없음)"
@@ -246,6 +237,7 @@ DB_CHECK=$(
     KR_QUANT_DB=$(grep -E '^KR_QUANT_DB=' ../quant-airflow/.env 2>/dev/null | head -1 | cut -d= -f2- | tr -d "\"'") \
     GPTQ_DATABASE_URL=$(grep '^GPTQ_DATABASE_URL=' .env 2>/dev/null | cut -d= -f2-) \
     uv run python - <<'PY' 2>&1
+import datetime as dt
 import os
 import psycopg2
 kr = os.environ.get("KR_QUANT_DB")
@@ -262,11 +254,20 @@ with psycopg2.connect(app, connect_timeout=5) as c, c.cursor() as cur:
     standby, _ = cur.fetchone()
 if standby:
     raise SystemExit("gptquant DB 가 스탠바이다 -- 신호 저장 불가")
-print(f"OK kr_quant 최근 일봉 {last_bar} · gptquant 쓰기 가능")
+# poller 는 마지막 일봉 날짜를 직전 거래일로 삼는다. 일봉이 며칠 밀리면 묵은 뉴스까지 산다.
+today = dt.date.today()
+if last_bar is None or (today - last_bar).days > 11:  # 가장 긴 연휴보다 길다
+    raise SystemExit(f"kr_quant 일봉이 {last_bar} 에서 멈췄다 -- 적재 확인")
+missed = sum((last_bar + dt.timedelta(days=i)).weekday() < 5 for i in range(1, (today - last_bar).days))
+level = "WARN" if missed else "OK"
+note = f" -- 그 뒤 평일 {missed}일 비어 있음(휴장이 아니면 적재 실패)" if missed else ""
+print(f"{level} kr_quant 최근 일봉 {last_bar}{note} · gptquant 쓰기 가능")
 PY
 )
 if echo "$DB_CHECK" | grep -q "^OK"; then
     ok "${DB_CHECK#OK }"
+elif echo "$DB_CHECK" | grep -q "^WARN"; then
+    warn "${DB_CHECK#WARN }"
 else
     bad "DB 점검 실패: $(echo "$DB_CHECK" | tail -1)"
 fi

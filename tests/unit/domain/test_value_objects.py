@@ -28,6 +28,12 @@ class TestTicker:
         assert ticker.value == "005930"
         assert str(ticker) == "005930"
 
+    @pytest.mark.parametrize("value", ["005930\n", "００５９３０"])
+    def test_ticker_rejects_what_only_looks_like_six_digits(self, value):
+        """`^\\d{6}$` accepted a trailing newline and non-ASCII digits (D-03)."""
+        with pytest.raises(ValueError):
+            Ticker(value=value)
+
     def test_valid_ticker_sk_hynix(self):
         ticker = Ticker(value="000660")
         assert ticker.value == "000660"

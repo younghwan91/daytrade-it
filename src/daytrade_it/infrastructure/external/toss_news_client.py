@@ -234,7 +234,8 @@ class TossNewsClient:
 
         Returns:
             Domain articles whose library id was not returned by an earlier
-            poll of this client; they are added to the dedup cache.
+            poll of this client; they are added to the dedup cache. An article
+            the domain model rejects is logged and left out.
 
         Raises:
             TossNewsAPIError: If the underlying scraper call raises. Per-feed
@@ -265,7 +266,19 @@ class TossNewsClient:
             seen_total=len(self._seen),
         )
 
-        return [map_toss_article_to_domain(a) for a in new_articles]
+        # `filter_new` has already marked the whole batch seen: letting one article the
+        # domain rejects (e.g. an over-long title) raise would lose the others for good.
+        mapped: list[NewsArticle] = []
+        for raw in new_articles:
+            try:
+                mapped.append(map_toss_article_to_domain(raw))
+            except ValueError as exc:
+                logger.warning(
+                    "Toss news article skipped: not mappable",
+                    article=raw.id,
+                    error=str(exc),
+                )
+        return mapped
 
     async def poll_forever(
         self,

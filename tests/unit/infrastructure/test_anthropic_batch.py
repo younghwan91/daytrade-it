@@ -339,3 +339,44 @@ def test_ledger_attempts_lists_every_batch_a_key_was_sent_in(tmp_path: Path) -> 
         "ok": ["msgbatch_1"],
         "bad": ["msgbatch_1", "msgbatch_2"],
     }
+
+
+def test_archived_batch_is_closed_and_its_items_are_sent_again_next_run(tmp_path: Path) -> None:
+    ledger = tmp_path / "l.jsonl"
+    created = {"event": "created", "batch_id": "old", "items": {"r0": "a"}}
+    ledger.write_text(json.dumps(created) + "\n", encoding="utf-8")
+    server = FakeBatchServer(_echo, archived=True)
+    server.add_batch("old", [])
+    fake_time = FakeTime()
+
+    def run(server: FakeBatchServer, sink: _Sink) -> Any:
+        return run_message_batch(
+            _requests("a"),
+            ledger_path=ledger,
+            on_results=sink,
+            api=server.api(),
+            sleep=fake_time.sleep,
+            clock=fake_time.clock,
+        )
+
+    lost = _Sink()
+    summary = run(server, lost)
+    assert (summary.in_flight, fake_time.sleeps) == (0, [])
+    assert lost.by_key["a"].text is None
+
+    again = _Sink()
+    assert run(FakeBatchServer(_echo), again).submitted == 1
+    assert again.by_key["a"].text == "answer:user a"
+
+
+def test_unicode_line_separators_inside_an_answer_do_not_cut_the_row(tmp_path: Path) -> None:
+    text = "one\u2028two\u2029three\u0085four"
+    sink = _Sink()
+    run_message_batch(
+        _requests("a"),
+        ledger_path=tmp_path / "l.jsonl",
+        on_results=sink,
+        api=FakeBatchServer(lambda _entry: succeeded(text)).api(),
+        sleep=lambda _s: None,
+    )
+    assert sink.by_key["a"].text == text

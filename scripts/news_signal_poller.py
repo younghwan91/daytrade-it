@@ -188,6 +188,27 @@ _pinned_codes: dict[str, dt.datetime] = {}
 _pin_day: dt.date | None = None
 
 
+def _write_tick_pins(day: dt.date) -> None:
+    """핀 목록 파일을 통째로 바꿔 넣는다. scalp-it 이 없는 호스트에서는 아무것도 하지 않는다.
+
+    수집기가 60초마다 읽으므로 제자리에 쓰지 않는다 -- 비우고 쓰는 사이에 읽으면 핀이 전부
+    풀린 것으로 보인다(A-13).
+
+    Args:
+        day: Date written in the header line.
+    """
+    if not TICK_PIN_PATH.parent.is_dir():
+        return
+    tmp = TICK_PIN_PATH.with_name(TICK_PIN_PATH.name + ".tmp")
+    tmp.write_text(
+        f"# daytrade-it {day.isoformat()} 매수 판정 종목 "
+        f"(TTL {int(TICK_PIN_TTL.total_seconds() // 60)}분, 보유분은 종가까지)\n"
+        + "".join(f"{c}\n" for c in _pinned_codes),
+        encoding="utf-8",
+    )
+    tmp.replace(TICK_PIN_PATH)
+
+
 def _pin_for_tick_collection(code: str, *, held: bool = False) -> None:
     """매수 판정이 난 종목을 수집기 핀 목록에 넣고, 시간이 지나면 뺀다.
 
@@ -231,13 +252,7 @@ def _pin_for_tick_collection(code: str, *, held: bool = False) -> None:
     _pinned_codes.update(live)
 
     try:
-        if TICK_PIN_PATH.parent.is_dir():
-            TICK_PIN_PATH.write_text(
-                f"# daytrade-it {now.date().isoformat()} 매수 판정 종목 "
-                f"(TTL {int(TICK_PIN_TTL.total_seconds() // 60)}분, 보유분은 종가까지)\n"
-                + "".join(f"{c}\n" for c in _pinned_codes),
-                encoding="utf-8",
-            )
+        _write_tick_pins(now.date())
     except Exception:  # noqa: BLE001 -- 수집 실패가 매매를 멈춰서는 안 된다
         logger.warning("news_signal_poller: tick pin write failed", code=code)
 
@@ -256,13 +271,7 @@ def _sweep_tick_pins() -> None:
     _pinned_codes.clear()
     _pinned_codes.update(live)
     try:
-        if TICK_PIN_PATH.parent.is_dir():
-            TICK_PIN_PATH.write_text(
-                f"# daytrade-it {now.date().isoformat()} 매수 판정 종목 "
-                f"(TTL {int(TICK_PIN_TTL.total_seconds() // 60)}분, 보유분은 종가까지)\n"
-                + "".join(f"{c}\n" for c in _pinned_codes),
-                encoding="utf-8",
-            )
+        _write_tick_pins(now.date())
     except Exception:  # noqa: BLE001
         logger.warning("news_signal_poller: tick pin sweep failed")
 
@@ -1014,6 +1023,7 @@ async def _run_locked(
             except Exception:
                 logger.exception("news_signal_poller: leftover position report failed")
         broker.disconnect()
+        db_client.close()
         await db.engine.dispose()
 
 

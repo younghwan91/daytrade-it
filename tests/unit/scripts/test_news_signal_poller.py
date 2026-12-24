@@ -711,6 +711,8 @@ def test_one_failing_article_does_not_drop_the_batch_or_its_entries(
 
         def disconnect(self) -> None: ...
 
+    closed: list[str] = []
+
     class _KrQuant:
         def __init__(self, *a: object, **kw: object) -> None: ...
 
@@ -723,7 +725,8 @@ def test_one_failing_article_does_not_drop_the_batch_or_its_entries(
         def get_regular_session_close(self, *a: object, **kw: object) -> None:
             return None
 
-        def close(self) -> None: ...
+        def close(self) -> None:
+            closed.append("kr_quant")
 
     class _Clients:
         poll_interval = 60
@@ -791,6 +794,7 @@ def test_one_failing_article_does_not_drop_the_batch_or_its_entries(
     )
 
     assert processed == ["good"]
+    assert closed == ["kr_quant"]  # A-14
     assert entered == [["good"]]
     [failed] = [kw for _lvl, ev, kw in log.records if ev == "news_signal_poller: article failed"]
     assert failed == {"article_id": "bad"}
@@ -865,3 +869,21 @@ async def test_article_detail_is_fetched_only_when_a_pair_is_unseen(
         assert fetched == []
         assert archived == []
         assert paired == []
+
+
+def test_tick_pins_are_replaced_whole_never_rewritten_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A-13: scalp-it reads the file every 60 s; an in-place rewrite can be read while empty."""
+    import news_signal_poller
+
+    path = tmp_path / "collect_pins_extra.txt"
+    path.write_text("# old\n000660\n", encoding="utf-8")
+    monkeypatch.setattr(news_signal_poller, "TICK_PIN_PATH", path)
+    monkeypatch.setattr(news_signal_poller, "_pinned_codes", {"005930": dt.datetime.max})
+
+    with path.open(encoding="utf-8") as reader:  # opened before the write, read after it
+        news_signal_poller._write_tick_pins(dt.date(2026, 12, 24))
+        assert reader.read() == "# old\n000660\n"
+    assert path.read_text(encoding="utf-8").splitlines()[1:] == ["005930"]
+    assert [p.name for p in tmp_path.iterdir()] == [path.name]
