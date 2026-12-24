@@ -962,7 +962,7 @@ async def _run_locked(
                     # 보유 중인 종목은 종가까지 핀을 연장한다 -- 청산 판단은
                     # 구독이 warm-up 된 유일한 자리라 미시구조를 실제로 쓸 수 있다.
                     try:
-                        for _held in trader._own_holdings():
+                        for _held in trader.last_held:  # manage() 가 방금 읽은 보유
                             _pin_for_tick_collection(_held, held=True)
                     except Exception:  # noqa: BLE001 -- 수집이 매매를 막지 않는다
                         logger.warning("news_signal_poller: held-pin refresh failed")

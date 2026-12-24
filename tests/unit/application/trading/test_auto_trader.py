@@ -1418,6 +1418,17 @@ def _poller_tick(trader: AutoTrader) -> dict[str, int] | None:
     return trader._own_holdings()
 
 
+async def test_held_tickers_after_manage_cost_no_second_positions_call(tmp_path: Path) -> None:
+    """The pin refresh repeated manage()'s holdings call on every tick (~710 a day)."""
+    broker, clock = _CountingBroker(), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal())
+    broker.fill("0000001", "005930")
+    broker.position_calls = 0
+    trader.manage()
+    assert (trader.last_held, broker.position_calls) == ({"005930"}, 1)
+
+
 @pytest.mark.parametrize("hhmm", ["10:00", "15:10"])
 def test_no_entry_day_tick_does_not_read_positions(tmp_path: Path, hhmm: str) -> None:
     """#26: with nothing bought today the answer is {} -- no positions lookup per tick."""

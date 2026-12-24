@@ -751,8 +751,7 @@ def test_one_failing_article_does_not_drop_the_batch_or_its_entries(
 
         def manage(self) -> None: ...
 
-        def _own_holdings(self) -> list:
-            return []
+        last_held: frozenset[str] = frozenset()
 
     processed: list[str] = []
 
@@ -968,8 +967,7 @@ class _LoopHarness:
                 if harness.managed > ticks:
                     raise _LoopEnded
 
-            def _own_holdings(self) -> list:
-                return []
+            last_held: frozenset[str] = frozenset()
 
             def report_leftovers(self) -> None: ...
 

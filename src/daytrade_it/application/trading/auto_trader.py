@@ -84,6 +84,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import functools
 import json
 import subprocess
 import types
@@ -329,6 +330,7 @@ def limits_from_strings(raw: Mapping[str, str]) -> TradingLimits:
     return TradingLimits(**{k: _decode_limit(hints[k], v, k) for k, v in raw.items() if k in known})
 
 
+@functools.cache
 def _git_sha() -> str | None:
     """`git rev-parse HEAD` of this checkout, or None (no git, detached copy, timeout).
 
@@ -678,6 +680,9 @@ class AutoTrader:
         #: In-memory only: after a restart the first check simply runs at once.
         self._last_exit_check: dict[str, dt.datetime] = {}
         self._last_fill_check: dict[str, dt.datetime] = {}
+        #: Tickers held at the last successful holdings read (`_own_holdings`), for callers
+        #: that must not cost another read on the app key shared with scalp-it.
+        self.last_held: frozenset[str] = frozenset()
         #: Rows applied in memory whose write failed (file, line), oldest first (`_flush`).
         self._unwritten: list[tuple[Path, str]] = []
         #: Last damaged-ledger report (`_report_damaged_day`); in-memory, like the above.
@@ -1587,9 +1592,14 @@ class AutoTrader:
             Ticker -> shares, or None.
         """
         if not self._state.entries and not self._state.unreadable_lines:
+            self.last_held = frozenset()
             return {}
         above = self._above_baseline()
-        return None if above is None else self._own_from(above)
+        if above is None:
+            return None
+        own = self._own_from(above)
+        self.last_held = frozenset(own)
+        return own
 
     def report_leftovers(self) -> dict[str, int] | None:
         """Call at shutdown: record and loudly log any share still held.
