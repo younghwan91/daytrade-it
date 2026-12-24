@@ -114,3 +114,8 @@
   (`--ledgers both|live|paper`, 기본 both, 같은 날짜는 실매매 장부). 읽을 수 없는 JSONL 줄은 건너뛰고
   `unreadable_lines` 에 남기며 하나라도 있으면 promote 를 내린다
   ([frozen/2026-10-13-no-chase-regular-close-amend2.json](frozen/2026-10-13-no-chase-regular-close-amend2.json), #19·#20).
+- 2026-12-24 코드부터 전진 게이트가 거래로 세지 못한 진입(`uncounted_entries`, 예: 청산 주문이 한 번도 안 나감)과
+  장이 열렸는데 분봉이 없어 빠진 날(`missing_bar_days`)을 보고하고 promote 를 내린다(전에는 표본에서 조용히 빠졌다).
+  종이 진입에도 노출 상한 100만원이 걸린다(전에는 종이 보유를 0원으로 셌다).
+  그 전 종이 거래일을 판정에 어떻게 쓸지는 아직 정하지 않았다
+  ([frozen/2026-10-13-no-chase-regular-close-amend4.json](frozen/2026-10-13-no-chase-regular-close-amend4.json)).

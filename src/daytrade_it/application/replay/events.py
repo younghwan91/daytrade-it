@@ -195,7 +195,7 @@ def events_from_archive(
 
 
 def median_detect_delay(rows: list[dict]) -> dt.timedelta:
-    """Median publish-to-judgment delay over articles published at or after the first poll.
+    """Median publish-to-judgment delay over articles published and judged in one session.
 
     Args:
         rows: Judgment-archive rows with ``published_at`` and ``judged_at`` ISO strings.
@@ -204,13 +204,15 @@ def median_detect_delay(rows: list[dict]) -> dt.timedelta:
         The median delay.
 
     Raises:
-        ValueError: If no article was published at or after ``FIRST_POLL``.
+        ValueError: If no article was published at or after ``FIRST_POLL`` of the day it was judged.
     """
     delays = []
     for r in rows:
         pub = dt.datetime.fromisoformat(r["published_at"])
-        if pub.timetz().replace(tzinfo=None) >= FIRST_POLL:
-            delays.append((dt.datetime.fromisoformat(r["judged_at"]) - pub).total_seconds())
+        judged = dt.datetime.fromisoformat(r["judged_at"])
+        # An evening article judged the next morning waited for the open, not for detection.
+        if pub.timetz().replace(tzinfo=None) >= FIRST_POLL and pub.date() == judged.date():
+            delays.append((judged - pub).total_seconds())
     if not delays:
         raise ValueError("no post-open articles to measure detect delay")
     return dt.timedelta(seconds=statistics.median(delays))

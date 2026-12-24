@@ -108,21 +108,11 @@ fi
 
 # ───────────────────────────────────────────────────────── 4. 테스트 베이스라인
 sec "4) 테스트 베이스라인"
-# 알려진 기존 실패(e2e 워크플로 테스트 31건, DB/API 서버 의존). 이보다 늘면 회귀,
-# 같거나 줄면 통과 -- 누가 기존 실패를 고쳐도 점검이 거짓 FAIL 을 내지 않게 한다.
-KNOWN_FAILURES=31
-TEST_OUT=$(uv run pytest tests -q --no-cov 2>&1 | tail -1)
-FAILED_COUNT=$(echo "$TEST_OUT" | grep -oE '[0-9]+ failed' | grep -oE '[0-9]+' || echo 0)
-# 요약줄이 아예 없으면(pytest 가 안 돌았으면) "실패 0건"이 아니라 점검 불가다.
-if ! echo "$TEST_OUT" | grep -qE '[0-9]+ passed'; then
-    bad "pytest 요약을 읽지 못함 -- 테스트가 실행되지 않았다: ${TEST_OUT}"
-elif [ "$FAILED_COUNT" -gt "$KNOWN_FAILURES" ]; then
-    bad "테스트 실패 ${FAILED_COUNT}건 > 알려진 베이스라인 ${KNOWN_FAILURES}건 -- 새 회귀 의심"
-elif [ "$FAILED_COUNT" -gt 0 ]; then
-    warn "테스트 실패 ${FAILED_COUNT}건 (베이스라인 ${KNOWN_FAILURES}건 이하, 기존 e2e 의존성) -- 새 회귀 없음"
-else
-    ok "전체 테스트 통과"
-fi
+# tests/e2e 는 API 서버가 있어야 해 늘 31건이 실패했다. 실패 수로 봐주면 진짜 회귀가
+# 그 안에 숨으므로, CI 와 같은 묶음만 돌리고 실패를 하나도 허용하지 않는다.
+TEST_OUT=$(uv run pytest tests/unit tests/integration -q --no-cov 2>&1 | tail -1)
+. scripts/shlib/pytest_summary_check.sh
+pytest_summary_check "$TEST_OUT"
 
 # ────────────────────────────────────────────────────── 5. 실계좌 조회(읽기 전용)
 sec "5) 실계좌 조회 (읽기 전용 -- 주문 없음)"
@@ -244,8 +234,9 @@ else
 fi
 DB_CHECK=$(
     KR_QUANT_DB=$(grep -E '^KR_QUANT_DB=' ../quant-airflow/.env 2>/dev/null | head -1 | cut -d= -f2- | tr -d "\"'") \
-    GPTQ_DATABASE_URL=$(grep '^GPTQ_DATABASE_URL=' .env 2>/dev/null | cut -d= -f2-) \
+    GPTQ_DATABASE_URL=$(grep '^GPTQ_DATABASE_URL=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d "\"'") \
     uv run python - <<'PY' 2>&1
+import datetime as dt
 import os
 import psycopg2
 kr = os.environ.get("KR_QUANT_DB")
@@ -254,19 +245,37 @@ if not kr:
     raise SystemExit("KR_QUANT_DB 가 ../quant-airflow/.env 에 없다")
 if not app:
     raise SystemExit("GPTQ_DATABASE_URL 이 .env 에 없다")
-with psycopg2.connect(kr, connect_timeout=5) as c, c.cursor() as cur:
+
+
+def connect(name, dsn):
+    try:
+        return psycopg2.connect(dsn, connect_timeout=5)
+    except psycopg2.ProgrammingError:  # libpq 는 못 읽은 DSN 을 비밀번호째 오류문에 되풀이한다
+        raise SystemExit(f"{name} 을 접속 문자열로 읽을 수 없다") from None
+
+
+with connect("KR_QUANT_DB", kr) as c, c.cursor() as cur:
     cur.execute("SELECT max(date) FROM daily_bars_adjusted WHERE code = '005930'")
     last_bar = cur.fetchone()[0]
-with psycopg2.connect(app, connect_timeout=5) as c, c.cursor() as cur:
+with connect("GPTQ_DATABASE_URL", app) as c, c.cursor() as cur:
     cur.execute("SELECT pg_is_in_recovery(), count(*) FROM trading_signals")
     standby, _ = cur.fetchone()
 if standby:
     raise SystemExit("gptquant DB 가 스탠바이다 -- 신호 저장 불가")
-print(f"OK kr_quant 최근 일봉 {last_bar} · gptquant 쓰기 가능")
+# poller 는 마지막 일봉 날짜를 직전 거래일로 삼는다. 일봉이 며칠 밀리면 묵은 뉴스까지 산다.
+today = dt.date.today()
+if last_bar is None or (today - last_bar).days > 11:  # 가장 긴 연휴보다 길다
+    raise SystemExit(f"kr_quant 일봉이 {last_bar} 에서 멈췄다 -- 적재 확인")
+missed = sum((last_bar + dt.timedelta(days=i)).weekday() < 5 for i in range(1, (today - last_bar).days))
+level = "WARN" if missed else "OK"
+note = f" -- 그 뒤 평일 {missed}일 비어 있음(휴장이 아니면 적재 실패)" if missed else ""
+print(f"{level} kr_quant 최근 일봉 {last_bar}{note} · gptquant 쓰기 가능")
 PY
 )
 if echo "$DB_CHECK" | grep -q "^OK"; then
     ok "${DB_CHECK#OK }"
+elif echo "$DB_CHECK" | grep -q "^WARN"; then
+    warn "${DB_CHECK#WARN }"
 else
     bad "DB 점검 실패: $(echo "$DB_CHECK" | tail -1)"
 fi

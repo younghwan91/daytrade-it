@@ -276,7 +276,9 @@ class MessageBatchesAPI:
         response = self._client.get(results_url, headers=self._headers)
         response.raise_for_status()
         rows: list[dict[str, Any]] = []
-        for line in response.text.splitlines():
+        # Not splitlines(): it also breaks at U+2028/U+2029/U+0085, which are legal unescaped
+        # inside a JSON string, and a cut answer would count as missing and be paid for again.
+        for line in response.text.split("\n"):
             if not line.strip():
                 continue
             try:
@@ -446,7 +448,8 @@ def _try_collect(api: MessageBatchesAPI, batch: _OpenBatch) -> list[BatchItemRes
         batch: The open batch.
 
     Returns:
-        The mapped results once ended; None while it is still processing.
+        The mapped results once ended (every item ``missing`` if the server has archived
+        them); None while it is still processing.
 
     Raises:
         httpx.HTTPStatusError: On a non-retryable status (e.g. 404 unknown batch).
@@ -455,6 +458,11 @@ def _try_collect(api: MessageBatchesAPI, batch: _OpenBatch) -> list[BatchItemRes
         info = api.retrieve(batch.batch_id)
         if info.get("processing_status") != _STATUS_ENDED:
             return None
+        if info.get("archived_at"):
+            # The results are gone for good (kept 29 days). Close the batch with every item
+            # missing; left open it would be polled forever and its keys never sent again.
+            logger.error("anthropic_batch: results archived, items lost", batch=batch.batch_id)
+            return _map_results(batch, [])
         results_url = info.get("results_url")
         if not isinstance(results_url, str) or not results_url:
             return None
@@ -584,6 +592,8 @@ def run_message_batch(
                 for cid, request in zip(items, pending, strict=True)
             ]
             batch_id = batches_api.create(bodies)
+            # Before the ledger write: if that fails, this line is the only record of a paid batch.
+            logger.info("anthropic_batch: batch created", batch=batch_id, items=len(items))
             row = {
                 "event": _EVENT_CREATED,
                 "batch_id": batch_id,
@@ -592,7 +602,6 @@ def run_message_batch(
                 "items": items,
             }
             append_jsonl_line(ledger_path, json.dumps(row, ensure_ascii=False))
-            logger.info("anthropic_batch: batch created", batch=batch_id, items=len(items))
             open_batches.append(_OpenBatch(batch_id, items))
             summary.new_batch_id = batch_id
             summary.submitted = len(items)

@@ -183,6 +183,21 @@ class TestTossNewsClientDedup:
 
 
 class TestTossNewsClientFailures:
+    def test_default_scraper_cannot_hold_the_exit_loop_for_minutes(self) -> None:
+        scraper = TossNewsClient()._scraper
+        assert scraper.max_retries * scraper.timeout * 3 <= 15  # three feeds, one after another
+
+    async def test_one_unmappable_article_does_not_lose_the_rest_of_the_poll(self) -> None:
+        """The whole batch is marked seen before mapping, so a raise lost every article in it."""
+        batch = [
+            make_krx_article(news_id="1"),
+            make_krx_article(news_id="2", title="x" * 5000),  # over the domain's title limit
+            make_krx_article(news_id="3"),
+        ]
+        client = TossNewsClient(scraper=FakeTossScraper(responses=[batch]))
+
+        assert [str(a.url)[-1] for a in await client.poll_once()] == ["1", "3"]
+
     async def test_scraper_exception_raises_toss_news_api_error(self) -> None:
         scraper = FakeTossScraper(responses=[RuntimeError("boom")])
         client = TossNewsClient(scraper=scraper)
@@ -204,26 +219,32 @@ class TestTossNewsClientFailures:
                 return lambda event, **_: events.append((level, event))
 
         monkeypatch.setattr(mod, "logger", _Log())
-        # 30 min / 600 s = 3 empty polls per alert.
+        now = [1000.0]
+        monkeypatch.setattr(mod.time, "monotonic", lambda: now[0])
         scraper = FakeTossScraper(
-            responses=[[], RuntimeError("boom"), [], [], [], [], [make_krx_article()]]
+            responses=[[], RuntimeError("boom"), [], [], [], [make_krx_article()]]
         )
-        client = TossNewsClient(poll_interval=600, scraper=scraper)
-        assert client.outage_alert_polls == 3
+        # The interval setting is not what the loop achieves, so it must not matter.
+        client = TossNewsClient(poll_interval=20, scraper=scraper)
+
+        def errors() -> int:
+            return [lvl for lvl, _ in events].count("error")
 
         await client.poll_once()
+        now[0] += 29 * 60
         with pytest.raises(TossNewsAPIError):
             await client.poll_once()
-        assert client.empty_poll_streak == 2
-        assert [lvl for lvl, _ in events].count("error") == 0
+        assert (client.empty_poll_streak, errors()) == (2, 0)
 
-        await client.poll_once()  # 3rd consecutive empty poll -> ERROR
-        assert client.empty_poll_streak == 3
-        assert [lvl for lvl, _ in events].count("error") == 1
-
-        for _ in range(3):  # a long outage keeps alerting every 30 min
-            await client.poll_once()
-        assert [lvl for lvl, _ in events].count("error") == 2
+        now[0] += 60  # 30 minutes without an article
+        await client.poll_once()
+        assert errors() == 1
+        now[0] += 60
+        await client.poll_once()
+        assert errors() == 1
+        now[0] += 29 * 60  # a long outage keeps alerting every 30 minutes
+        await client.poll_once()
+        assert errors() == 2
 
         assert len(await client.poll_once()) == 1
         assert client.empty_poll_streak == 0
