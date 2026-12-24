@@ -182,7 +182,9 @@ class _FakeMultiMarketData:
 
 
 async def _run_many(bars: dict[str, list[AdjustedDailyBar]]):  # noqa: ANN202
-    bars = {code: [replace(b, code=code) for b in rows] for code, rows in bars.items()}
+    bars = {
+        code: [b.model_copy(update={"code": code}) for b in rows] for code, rows in bars.items()
+    }
     handler = BacktestHandler(market_data_client=_FakeMultiMarketData(bars))  # type: ignore[arg-type]
     return await handler.handle(replace(_command(), tickers=list(bars)))
 

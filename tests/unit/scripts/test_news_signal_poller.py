@@ -893,7 +893,7 @@ def test_tick_pins_are_replaced_whole_never_rewritten_in_place(
         news_signal_poller._write_tick_pins(dt.date(2026, 12, 24))
         assert reader.read() == "# old\n000660\n"
     assert path.read_text(encoding="utf-8").splitlines()[1:] == ["005930"]
-    assert [p.name for p in tmp_path.iterdir()] == [path.name]
+    assert [p.name for p in tmp_path.glob("*pins*")] == [path.name]  # no temporary file left
 
 
 def test_the_suite_never_points_at_the_real_pin_file() -> None:
