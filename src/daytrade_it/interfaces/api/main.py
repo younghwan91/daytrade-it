@@ -147,39 +147,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description="""
 # GPT Quant V2 API
 
-AI-Agent-Friendly News-Driven Algorithmic Trading System.
+Skeleton inherited from an earlier US-stock system. The news daemon does not use it.
 
-## Overview
-
-GPT Quant V2 is a sophisticated algorithmic trading platform that leverages AI and machine learning
-to generate trading signals from news and market data. This API provides programmatic access to
-all trading functionality.
-
-## Key Features
-
-- **AI-Driven Signals**: Generate trading signals using ML models trained on news sentiment and market data
-- **Automated Trade Execution**: Execute trades based on signals with risk management controls
-- **Portfolio Management**: Track positions, P&L, and portfolio performance metrics
-- **Real-time Updates**: WebSocket support for streaming signals, trades, and market data
-- **News Analysis**: Access processed news articles with sentiment scores
-
-## Authentication
-
-All endpoints require authentication via JWT tokens. Include the token in the `Authorization` header:
-
-```
-Authorization: Bearer <your_jwt_token>
-```
-
-## Rate Limits
-
-- Standard endpoints: 100 requests/minute
-- WebSocket connections: 5 concurrent connections per user
-- Data-intensive endpoints: 20 requests/minute
-
-## Support
-
-For API support, please open an issue on our GitHub repository.
+**No authentication:** every request runs as a mock user, and no endpoint reaches a broker.
+Trade, close and delete requests answer 404, and created signals are not stored.
 """,
         version="0.1.0",
         docs_url="/docs",

@@ -19,31 +19,29 @@ git clone https://github.com/younghwan91/daytrade-it.git
 cd daytrade-it
 
 uv sync --extra dev
-cp .env.example .env        # 본인 DB DSN 및 API 키 입력
+cp docker/.env.example docker/.env   # DB 비밀번호 입력
+cp .env.example .env                 # 같은 비밀번호를 넣은 DB DSN, API 키 입력
+set -a; . ./.env; set +a             # .env 는 자동으로 읽히지 않는다
 
 docker compose -f docker/docker-compose.yml up -d   # TimescaleDB / Redis
 uv run alembic upgrade head
 uv run uvicorn daytrade_it.interfaces.api.main:app --reload   # /docs 에서 Swagger UI 확인
 ```
 
-```bash
-uv run gptq analyze 005930          # 6자리 KRX 종목코드
-uv run gptq signals --min-confidence 0.7
-uv run gptq trade --paper
-```
+`gptq` CLI는 이전 시스템의 골격이라 안내 문구만 출력하고 조회나 주문은 하지 않습니다.
 
 ## 아키텍처
 
 ```
 src/daytrade_it/
 ├── domain/          # 엔티티, 값 객체, 서비스 (RiskGate, RiskManager, 비용, 호가)
-├── application/     # 커맨드/쿼리/핸들러, 시그널, 트레이딩, 리플레이, 뉴스, ML
+├── application/     # 커맨드/쿼리/핸들러, 시그널, 트레이딩, 리플레이, 뉴스
 ├── infrastructure/  # 외부 연동 (Toss, DART, Anthropic, quant-airflow DB), 브로커, 영속성
-├── interfaces/      # api (FastAPI), cli (Typer), mcp, websocket
+├── interfaces/      # api (FastAPI), cli (Typer), mcp
 └── shared/          # 설정, 로깅, 에러
 ```
 
-모든 주문은 `KiwoomBroker.place_order()`에 도달하기 전 `RiskManager.validate_trade()`를 통과해야 한다. 매수 시 리스크 게이트는 최근 7일간 해당 종목의 중대 공시를 확인하며, 데이터 파일이 없거나 오래된 경우 통과시키지 않고 진입을 거부한다.
+모든 진입 주문은 브로커에 도달하기 전 `RiskManager.validate_trade()`를 통과해야 한다. 청산과 불타기(기본 꺼짐)는 거치지 않는다(매매를 정지한 동안에도 청산은 해야 한다). 매수 시 리스크 게이트는 최근 7일간 해당 종목의 중대 공시를 확인하며, 데이터 파일이 없거나 오래된 경우 통과시키지 않고 진입을 거부한다.
 
 유래: 미국 주식 시스템이었던 `gpt-quant-v2`(삭제됨)를 한국 주식 시스템으로 재개발했다.
 
@@ -82,7 +80,7 @@ src/daytrade_it/
 | `GPTQ_KRX_NEWS_TOSS_POLL_INTERVAL_SECONDS` | `180` | Toss 폴링 간격(운영 데몬은 20) |
 | `DAYTRADE_NEWS_PREFILTER` | 꺼짐 | 제목·종목 수 프리필터(운영 데몬은 켬) |
 
-키움 앱 키/시크릿, DART 키, Anthropic 키, DB DSN 등 인증 정보는 환경 변수로만 주입하며 값이 채워진 `.env`는 절대 커밋하지 않는다. `GPTQ_BROKER_TYPE`은 `paper` 또는 `kiwoom`이며 키움 모의투자 플래그는 기본 활성화되어 있다.
+키움 앱 키/시크릿, DART 키, Anthropic 키, DB DSN 등 인증 정보는 환경 변수로만 주입하며 값이 채워진 `.env`는 절대 커밋하지 않는다. 키움 모의투자 플래그는 기본 활성화되어 있다.
 
 매매 상한(종목당 1주, 동시 5종목, 하루 10회, 09:00:30–14:30 진입, 15:00 청산, 추격 +3% 거절)은 설정이 아니라 코드 상수다(`application/trading/auto_trader.py` `TradingLimits`, `application/signals/entry_filter.py`).
 

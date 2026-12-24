@@ -42,10 +42,11 @@ TABLE = [
 
 
 class FakeCursor:
-    """Answers the two minute_bars queries `Bars` sends, from `TABLE`."""
+    """Answers the two minute_bars queries `Bars` sends, from `TABLE`, and the daily_bars check."""
 
-    def __init__(self, table: list[tuple], code_text=lambda c: c) -> None:
+    def __init__(self, table: list[tuple], code_text=lambda c: c, daily=()) -> None:
         self.table = table
+        self.daily = set(daily)  # dates with a daily_bars row
         self.code_text = code_text  # how the DB spells a code back (e.g. padded)
         self.executes: list[tuple[str, tuple]] = []
         self._rows: list[tuple] = []
@@ -53,7 +54,9 @@ class FakeCursor:
     def execute(self, sql: str, params: tuple) -> None:
         self.executes.append((sql, params))
         assert "at time zone" not in sql.lower()
-        if "any(%s)" in sql:
+        if "daily_bars" in sql:
+            self._rows = [(int(params[1] in self.daily),)]
+        elif "any(%s)" in sql:
             codes, lo, hi = params
             rows = [r for r in self._in_day(lo, hi) if r[0] in codes]
             rows.sort(key=lambda r: (r[0], r[1]))
@@ -174,15 +177,30 @@ def test_gate_report_is_unchanged_and_queries_scale_with_dates(tmp_path: Path) -
     per_pair, batched = PerPairBars(FakeCursor(TABLE)), Bars(FakeCursor(TABLE))
     expected = _report(per_pair, tmp_path)
     assert _report(batched, tmp_path) == expected
-    assert len(batched.cur.executes) == 3  # D1, D2, D3: one query each
+    assert len(batched.cur.executes) == 4  # D1, D2, D3: one query each, + was D3 a session
     assert len(per_pair.cur.executes) > 3  # the old path: one per (code, date)
     rep = json.loads(expected)
     assert rep["dropped_no_market_days"] == [D3.isoformat()]
+    assert rep["missing_bar_days"] == []
+    assert rep["uncounted_entries"] == {}
     assert rep["n_trades"] == 6
 
     # The regular-close segment reuses the same Bars: everything is already cached.
     _report(batched, tmp_path)
-    assert len(batched.cur.executes) == 3
+    assert len(batched.cur.executes) == 4
+
+
+def test_a_session_dropped_for_missing_bars_is_told_apart_from_a_holiday(tmp_path: Path) -> None:
+    """The collector failed on D3: the market traded, so its trades are lost, not void."""
+    _fixture(tmp_path)
+    by_daily = json.loads(_report(Bars(FakeCursor(TABLE, daily=[D3])), tmp_path))
+    assert by_daily["dropped_no_market_days"] == [D3.isoformat()]
+    assert by_daily["missing_bar_days"] == [D3.isoformat()]
+    assert by_daily["promote_withheld"] == "1 session(s) dropped for missing minute bars"
+
+    bars = Bars(FakeCursor([*TABLE, _bar("005930", D3, "09:10", 1, 1)]))
+    assert bars.is_session(D3)
+    assert not Bars(FakeCursor(TABLE)).is_session(D3)
 
 
 def test_bar_keys_skips_non_string_tickers(tmp_path: Path) -> None:

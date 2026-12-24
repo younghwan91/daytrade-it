@@ -17,7 +17,9 @@ KR_QUANT_DB 의 minute_bars (청산가 = 청산 제출 시각 봉 종가, 대조
 진입·15:00 봉 종가 청산). 비용은 왕복 36.7bp 고정 차감. `--ledgers both`(기본)에서 같은
 날짜 장부가 둘 다 있으면 실매매 장부를 쓰고 `ledger_overlap_days` 에 남긴다. 읽을 수 없는
 줄은 건너뛰고 `unreadable_lines` 에 남기며, 하나라도 있으면 promote 를 내린다
-(`docs/research/frozen/2026-10-13-no-chase-regular-close-amend2.json`, #19·#20).
+(`docs/research/frozen/2026-10-13-no-chase-regular-close-amend2.json`, #19·#20). 거래로 세지 못한
+진입(`uncounted_entries`, 예: 청산 주문이 한 번도 안 나감)과 장이 열렸는데 분봉이 없어 빠진 날
+(`missing_bar_days`)도 남기고 promote 를 내린다(`…-amend4.json`).
 
 판정은 숫자만 적는다 -- 7개 전부 통과(`promote: true`)가 아니면 실매매 재개 논의도 하지 않는다.
 
@@ -49,6 +51,7 @@ from daytrade_it.application.research.forward_gate import (  # noqa: E402
     drop_days_without_market,
     gate_report,
     ledger_trades,
+    uncounted_entries,
 )
 from daytrade_it.application.signals.entry_filter import REGULAR_CLOSE_FROM  # noqa: E402
 from daytrade_it.infrastructure.external.anthropic_client import SIGNAL_THRESHOLD  # noqa: E402
@@ -81,6 +84,11 @@ DB_CONNECT_TIMEOUT_S = 5
 #: 다른 값의 부분집합 결과는 `<출력>/<ledgers>/` 아래에만 쓰는 기록용이다(amend3).
 OFFICIAL_LEDGERS = "both"
 
+#: 장이 열린 날이면 분봉·일봉이 반드시 있는 종목(삼성전자).
+SESSION_PROBE = "005930"
+#: 분봉 조회 하나의 서버 쪽 제한(ms). 잠금에 걸린 조회가 15:50 크론을 끝없이 붙잡지 않게 한다.
+DB_STATEMENT_TIMEOUT_MS = 120_000
+
 
 def _dsn() -> str:
     dsn = os.environ.get("KR_QUANT_DB")
@@ -107,6 +115,7 @@ class Bars:
     def __init__(self, cur):
         self.cur = cur
         self.cache: dict = {}
+        self._sessions: dict[dt.date, bool] = {}
 
     def prefetch(self, day: dt.date, codes) -> None:
         """`day` 의 `codes` 중 캐시에 없는 종목을 한 번의 조회로 캐시에 담는다.
@@ -146,6 +155,24 @@ class Bars:
             )
             self.cache[k] = [(r[0], float(r[1]), float(r[2])) for r in self.cur.fetchall()]
         return self.cache[k]
+
+    def is_session(self, day: dt.date) -> bool:
+        """`day` 에 장이 열렸나: `SESSION_PROBE` 의 분봉 또는 일봉 행이 있으면 True.
+
+        거래 종목의 분봉이 없다는 것만으로는 휴장과 분봉 수집 실패를 구별할 수 없다. 일봉은 행이
+        있는지만 본다(값은 쓰지 않는다). 당일은 일봉 적재 전이라 분봉까지 없으면 False 다 --
+        다음 날 실행이 바로잡는다.
+        """
+        if day not in self._sessions:
+            if not self.day(SESSION_PROBE, day):
+                self.cur.execute(
+                    "select count(*) from daily_bars where code=%s and date=%s",
+                    (SESSION_PROBE, day),
+                )
+                self._sessions[day] = self.cur.fetchall()[0][0] > 0
+            else:
+                self._sessions[day] = True
+        return self._sessions[day]
 
     def close_at_or_after(self, code: str, ts: dt.datetime, fallback: float) -> float:
         for row in self.day(code, ts.date()):
@@ -345,6 +372,39 @@ def withhold_on_unreadable(rep: dict, unreadable: dict[str, list[int]]) -> None:
         rep["promote_withheld"] = f"{n} unreadable input line(s) in {len(unreadable)} file(s)"
 
 
+def withhold(rep: dict, reason: str) -> None:
+    """promote 를 내리고 이유를 덧붙인다(7개 조건 결과는 `promote_gates` 에 남는다)."""
+    rep["promote"] = False
+    rep["promote_withheld"] = "; ".join(filter(None, [rep.get("promote_withheld"), reason]))
+
+
+def collect_uncounted(files: list[LedgerFile], holidays: list[dt.date]) -> dict[str, list[str]]:
+    """거래로 세지 못한 진입(날짜 → 종목). 휴장으로 뺀 날(`holidays`)은 넣지 않는다."""
+    out: dict[str, list[str]] = {}
+    for f in files:
+        for day, ticker in uncounted_entries(_rows_quietly(f.path)):
+            if day not in holidays:
+                out.setdefault(day.isoformat(), []).append(ticker)
+    return dict(sorted(out.items()))
+
+
+def withhold_on_missing_trades(
+    rep: dict, uncounted: dict[str, list[str]], missing_bar_days: list[dt.date]
+) -> None:
+    """7개 조건에 들어가지 않은 실제 거래가 있으면 promote 를 내린다(amend4 verdict_rule).
+
+    `uncounted` 는 청산 기록이 없는 등 손익을 셀 수 없는 진입, `missing_bar_days` 는 장이 열렸는데
+    거래 종목의 분봉이 하나도 없어 통째로 빠진 날이다. `withhold_on_unreadable` 뒤에 부른다.
+    """
+    rep["uncounted_entries"] = uncounted
+    rep["missing_bar_days"] = [d.isoformat() for d in missing_bar_days]
+    if uncounted:
+        n = sum(len(v) for v in uncounted.values())
+        withhold(rep, f"{n} entry(ies) not counted as trades on {len(uncounted)} day(s)")
+    if missing_bar_days:
+        withhold(rep, f"{len(missing_bar_days)} session(s) dropped for missing minute bars")
+
+
 def gate_since(
     bars,
     since: dt.date,
@@ -375,6 +435,9 @@ def gate_since(
     rep["ledger_source_by_day"] = {d.isoformat(): k for d, k in sorted(day_kind.items())}
     rep["ledger_overlap_days"] = [d.isoformat() for d in overlap]
     withhold_on_unreadable(rep, unreadable)
+    withhold_on_missing_trades(
+        rep, collect_uncounted(files, holidays), [d for d in holidays if bars.is_session(d)]
+    )
     return rep
 
 
@@ -389,6 +452,13 @@ def output_dirs(
     if ledgers == OFFICIAL_LEDGERS:
         return out, regular_out
     return out / ledgers, regular_out / ledgers
+
+
+def _replace_text(path: Path, text: str) -> None:
+    """임시 파일에 쓰고 바꿔 넣는다 -- 쓰다가 죽어도 잘린 재개 조건 파일이 남지 않게."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
 
 
 def write_report(rep: dict, out: Path, label: str = "") -> str:
@@ -422,13 +492,23 @@ def write_report(rep: dict, out: Path, label: str = "") -> str:
             f"UNREADABLE input lines -- promote withheld ({rep['promote_withheld']}): "
             + "; ".join(f"{p} lines {nums}" for p, nums in rep["unreadable_lines"].items())
         )
+    if rep.get("uncounted_entries"):
+        lines.append(
+            "UNCOUNTED entries, not in the gates -- promote withheld: "
+            + "; ".join(f"{d} {', '.join(t)}" for d, t in rep["uncounted_entries"].items())
+        )
+    if rep.get("dropped_no_market_days"):
+        lines.append("dropped, no minute bars: " + ", ".join(rep["dropped_no_market_days"]))
+    if rep.get("missing_bar_days"):
+        lines.append(
+            "MISSING minute bars on a trading day -- promote withheld: "
+            + ", ".join(rep["missing_bar_days"])
+        )
     md = "\n".join(lines)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "latest.json").write_text(
-        json.dumps(rep, indent=1, ensure_ascii=False, default=str), encoding="utf-8"
-    )
-    (out / "latest.md").write_text(md + "\n", encoding="utf-8")
-    (out / f"{dt.date.today().isoformat()}.md").write_text(md + "\n", encoding="utf-8")
+    _replace_text(out / "latest.json", json.dumps(rep, indent=1, ensure_ascii=False, default=str))
+    _replace_text(out / "latest.md", md + "\n")
+    _replace_text(out / f"{dt.date.today().isoformat()}.md", md + "\n")
     return md
 
 
@@ -454,10 +534,16 @@ def main() -> int:
 
     out, regular_out = output_dirs(args.ledgers)
     tag = "" if args.ledgers == OFFICIAL_LEDGERS else f" [{args.ledgers} only, record-only]"
-    conn = psycopg2.connect(_dsn(), connect_timeout=DB_CONNECT_TIMEOUT_S)
+    conn = psycopg2.connect(
+        _dsn(),
+        connect_timeout=DB_CONNECT_TIMEOUT_S,
+        options=f"-c statement_timeout={DB_STATEMENT_TIMEOUT_MS}",
+    )
     bars = Bars(conn.cursor())
     rep = gate_since(bars, args.since, n_trials=args.n_trials, seed=args.seed, ledgers=args.ledgers)
-    print(write_report(rep, out, tag))
+    # 두 보고서를 다 계산한 뒤에 쓴다 -- 판정에 쓰는 정규장 구간이 실패했는데 전체 구간만 새로
+    # 쓰이면, 오늘 날짜의 latest.md 옆에 어제의 regular_close/latest.* 가 남는다.
+    seg = None
     if not args.no_regular_segment:
         seg = gate_since(
             bars,
@@ -466,6 +552,8 @@ def main() -> int:
             seed=args.seed,
             ledgers=args.ledgers,
         )
+    print(write_report(rep, out, tag))
+    if seg is not None:
         print()
         print(write_report(seg, regular_out, f" (R17 regular close){tag}"))
     return 0

@@ -7,6 +7,7 @@ from daytrade_it.application.research.forward_gate import (
     Trade,
     gate_report,
     ledger_trades,
+    uncounted_entries,
 )
 
 D1 = dt.date(2026, 9, 21)
@@ -133,3 +134,45 @@ def test_drop_days_without_market_removes_holiday_paper_fills():
     kept, dropped = drop_days_without_market(trades, lambda _code, day: day == D1)
     assert dropped == [D2]
     assert {t.day for t in kept} == {D1}
+
+
+def test_uncounted_entries_lists_what_ledger_trades_leaves_out():
+    def entry(hms, ticker, oid):
+        return _ev(
+            f"2026-09-21T{hms}", "entry_submitted", ticker=ticker, order_id=oid, limit="1000"
+        )
+
+    def resolved(ticker, oid):
+        return _ev("2026-09-21T09:01:00", "entry_resolved", ticker=ticker, order_id=oid)
+
+    def exit_(ticker, oid):
+        return _ev(
+            "2026-09-21T15:00:00", "exit_submitted", ticker=ticker, order_id=oid, limit="990"
+        )
+
+    events = [
+        entry("09:00:01", "SOLD", "1"),
+        entry("09:00:02", "LOCKED", "2"),  # limit-down all afternoon: no bid, no exit order
+        entry("09:00:03", "NOFILL", "3"),
+        entry("09:00:04", "CRASH", "4"),  # nothing recorded after the submission
+        entry("09:00:05", "UNRESOLVED", "5"),  # status lookups kept failing, later sold
+        _ev("2026-09-21T09:00:06", "entry_unknown", ticker="TIMEOUT", error="timed out"),
+        _ev("2026-09-21T09:00:07", "entry_unknown", ticker="REJECTED", error="rejected"),
+        _ev("2026-09-21T09:00:08", "entry_unknown", ticker="HELD", error="timed out"),
+        resolved("SOLD", "1"),
+        resolved("LOCKED", "2"),
+        _ev("2026-09-21T09:05:00", "entry_cancelled", ticker="NOFILL", order_id="3", filled=0),
+        exit_("SOLD", "6"),
+        exit_("UNRESOLVED", "7"),
+        exit_("TIMEOUT", "8"),
+        _ev("2026-09-21T15:30:00", "overnight_positions", positions={"LOCKED": 1, "HELD": 1}),
+    ]
+    trades = ledger_trades(events, exit_price=lambda _t, _ts, fb: fb, toll_bp=0)
+    assert [t.ticker for t in trades] == ["SOLD"]
+    assert [t for _, t in uncounted_entries(events)] == [
+        "LOCKED",
+        "CRASH",
+        "UNRESOLVED",
+        "TIMEOUT",
+        "HELD",
+    ]
