@@ -19,7 +19,9 @@ git clone https://github.com/younghwan91/daytrade-it.git
 cd daytrade-it
 
 uv sync --extra dev
-cp .env.example .env        # 본인 DB DSN 및 API 키 입력
+cp docker/.env.example docker/.env   # DB 비밀번호 입력
+cp .env.example .env                 # 같은 비밀번호를 넣은 DB DSN, API 키 입력
+set -a; . ./.env; set +a             # .env 는 자동으로 읽히지 않는다
 
 docker compose -f docker/docker-compose.yml up -d   # TimescaleDB / Redis
 uv run alembic upgrade head
