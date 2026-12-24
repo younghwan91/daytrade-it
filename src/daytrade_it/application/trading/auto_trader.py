@@ -982,13 +982,19 @@ class AutoTrader:
     def _committed(self) -> Decimal:
         """Limit value of today's entries and add-ons not yet exited.
 
+        An entry cancelled unfilled bought nothing, so it holds no cash.
+
         Returns:
             Committed KRW.
         """
         s = self._state
         rows = [*s.entries.items(), *s.add_ons.items()]
         return sum(
-            (Decimal(row["limit"]) for t, row in rows if t not in s.exits and row.get("limit")),
+            (
+                Decimal(row["limit"])
+                for t, row in rows
+                if t not in s.exits and t not in s.never_filled and row.get("limit")
+            ),
             Decimal(0),
         )
 

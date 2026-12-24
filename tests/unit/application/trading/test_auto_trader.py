@@ -624,6 +624,23 @@ async def test_cash_check_counts_todays_open_entries(tmp_path: Path) -> None:
     assert [o.ticker for o in broker.orders] == ["005930"]
 
 
+async def test_cash_check_releases_an_entry_cancelled_unfilled(tmp_path: Path) -> None:
+    broker, clock = FakeBroker(), Clock("10:00")
+    cash = Account(
+        account_id="a",
+        cash=Decimal("120000"),
+        buying_power=Decimal("120000"),
+        equity=Decimal("120000"),
+    )
+    broker.get_account = lambda: cash  # type: ignore[method-assign]
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal("005930"))
+    clock.advance(minutes=6)
+    trader.manage()  # past the TTL: cancelled with nothing bought
+    await trader.enter(_signal("000660"))
+    assert [o.ticker for o in broker.orders] == ["005930", "000660"]
+
+
 async def test_flatten_starts_at_1500_and_retries_every_minute_with_deeper_limits(
     tmp_path: Path,
 ) -> None:
