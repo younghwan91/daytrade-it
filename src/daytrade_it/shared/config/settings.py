@@ -88,6 +88,7 @@ class DatabaseSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_DATABASE_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     url: PostgresDsn = Field(
@@ -148,6 +149,7 @@ class RedisSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_REDIS_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     url: RedisDsn = Field(
@@ -189,6 +191,7 @@ class OpenAISettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_OPENAI_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     api_key: SecretStr = Field(
@@ -253,6 +256,7 @@ class KrxNewsSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_KRX_NEWS_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     dart_api_key: SecretStr = Field(
@@ -314,6 +318,7 @@ class QuantAirflowDBSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_QUANT_AIRFLOW_DB_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     host: str = Field(
@@ -371,6 +376,7 @@ class TradingSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_TRADING_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     window_start: time = Field(
@@ -473,6 +479,7 @@ class BrokerSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     type: BrokerType = Field(
@@ -606,6 +613,7 @@ class ServerSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     host: str = Field(
@@ -649,6 +657,7 @@ class LoggingSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_LOG_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
@@ -703,6 +712,7 @@ class MLSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     mlflow_tracking_uri: str = Field(
@@ -732,6 +742,7 @@ class SecuritySettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     secret_key: SecretStr = Field(
@@ -812,6 +823,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         env_nested_delimiter="__",
         extra="ignore",
+        hide_input_in_errors=True,
         case_sensitive=False,
     )
 

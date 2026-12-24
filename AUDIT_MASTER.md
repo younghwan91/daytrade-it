@@ -29,8 +29,11 @@
 |---|---|
 | #12 `fix/audit-critical-high` | A-01, A-02(+A-08), A-03, A-04, A-16, A-17, A-18 |
 | #14 `refactor/type-hints-and-docstrings` | A-19·B-11(데드 코드 삭제. FastAPI·`gptq` CLI 는 남김), B-06(`external/__init__` 즉시 import 제거), B-12(`tenacity`·`redis`·`python-dotenv` 외 전부 삭제, `scipy`·`pyarrow` 선언) |
+| #29~#38 (이슈 #17~#23, #25, #26) | A-05, A-06, A-07, A-09, A-10, A-11, A-12, A-15 의 게이트 부분, B-01, B-02, B-03, B-05, B-07, B-08 |
+| `docs/match-current-behaviour` | O-01, O-02(CI `permissions` 는 이미 반영돼 있었다) |
+| `fix/runtime-robustness` | A-13, A-14, A-15 의 프리오픈 부분, D-02, D-03 |
 
-나머지 Medium·Low 는 아래 본문과 5절 로드맵 그대로 열려 있다. 본문의 `path:line`·diff 는 기준 커밋 기준이다.
+열려 있는 항목은 B-04, B-09, B-10, B-13, D-01 이다. 본문의 `path:line`·diff 는 기준 커밋 기준이다.
 
 신뢰도: **확인** = 코드 경로를 끝까지 읽어 확인, **추정** = 경로는 확인했으나 트리거 조건이 운영 환경에 달림.
 

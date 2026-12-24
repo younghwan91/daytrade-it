@@ -38,7 +38,7 @@ judged exactly as in live mode (same prefilter, same Claude calls), but
 nothing is shared with live dedup state: judgments go to
 `data/news_judgments_paper/` and signals are NOT persisted to the gptquant DB
 (dedup by (article, ticker) is in memory, plus the paper judgment log across
-restarts). Not in cron.
+restarts). `news_signal_daemon.sh` runs this mode.
 
 Single instance per mode: `run()` holds `<repo>/data/auto_trader/poller.lock`
 (live/dry-run) or `<repo>/data/auto_trader_paper/poller.lock` (`--paper`)
