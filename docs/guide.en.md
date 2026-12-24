@@ -19,18 +19,16 @@ git clone https://github.com/younghwan91/daytrade-it.git
 cd daytrade-it
 
 uv sync --extra dev
-cp .env.example .env        # fill in your own DSNs and API keys
+cp docker/.env.example docker/.env   # set the DB password
+cp .env.example .env                 # DB DSN with the same password, API keys
+set -a; . ./.env; set +a             # .env is not loaded automatically
 
 docker compose -f docker/docker-compose.yml up -d   # TimescaleDB / Redis
 uv run alembic upgrade head
 uv run uvicorn daytrade_it.interfaces.api.main:app --reload   # Swagger UI at /docs
 ```
 
-```bash
-uv run gptq analyze 005930          # 6-digit KRX code
-uv run gptq signals --min-confidence 0.7
-uv run gptq trade --paper
-```
+The `gptq` CLI is a leftover skeleton: it prints placeholder text and neither queries nor trades.
 
 ## Architecture
 

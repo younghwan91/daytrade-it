@@ -51,11 +51,11 @@
 
 ### 2.4 FastAPI·`gptq` CLI 골격 존치 결정
 
-- 문제: README 설치 절차(`README.md:49-67`)가 `uvicorn`·`gptq` 를 안내하지만 CLI 는 문자열만 출력하고(`pyproject.toml:74-75`), API 라우터 본문은 TODO 다.
+- 문제: `docs/guide.md` 설치 절차가 `uvicorn` 을 안내하지만 API 는 골격이고, `gptq` CLI 는 문자열만 출력하고(`pyproject.toml:74-75`), API 라우터 본문은 TODO 다.
   라이브·연구 호출자가 없다.
-- 방향: 삭제를 기본안으로 둔다(api·cli·websocket·frontend·docker Redis 와 관련 의존성). 남긴다면 장부·게이트 보고를 읽는 읽기 전용 대시보드로 범위를 줄인다.
+- 방향: 삭제를 기본안으로 둔다(api·cli·frontend·docker Redis 와 관련 의존성). 남긴다면 장부·게이트 보고를 읽는 읽기 전용 대시보드로 범위를 줄인다.
 - 선행: 사용자 결정. PR #14(B-11·B-12) 병합 후 남은 골격을 다시 센다.
-- 완료: 결정을 `docs/adr/007-*.md` 에 기록하고 README 설치 절차·구성 요소 표가 그 결정과 맞는다.
+- 완료: 결정을 `docs/adr/008-*.md` 에 기록하고 README 설치 절차·구성 요소 표가 그 결정과 맞는다.
 
 ### 2.5 프런트엔드↔API 경로 불일치
 

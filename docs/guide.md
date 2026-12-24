@@ -28,11 +28,7 @@ uv run alembic upgrade head
 uv run uvicorn daytrade_it.interfaces.api.main:app --reload   # /docs 에서 Swagger UI 확인
 ```
 
-```bash
-uv run gptq analyze 005930          # 6자리 KRX 종목코드
-uv run gptq signals --min-confidence 0.7
-uv run gptq trade --paper
-```
+`gptq` CLI는 이전 시스템의 골격이라 안내 문구만 출력하고 조회나 주문은 하지 않습니다.
 
 ## 아키텍처
 

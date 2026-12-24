@@ -28,7 +28,7 @@
          └─ news_signal_poller.py --stop-at 15:20 --exits-until 15:30 --execute --paper
               입력        Toss 뉴스(krx_news_client.TossScraper) ─ 20초 간격
               ↓ 필터      stale·종목마스터 → JudgmentLog 중복 → mention_prefilter → trading_signals/메모리 중복
-              ↓ 판정      AnthropicClient.score_article (claude-haiku-5-5, system 캐싱, thinking off)
+              ↓ 판정      AnthropicClient.score_article (claude-haiku-5-5, thinking off)
               ↓ 후보      build_entry_candidate → SignalGenerator + no-chase(전일 정규장 종가, +3% 초과 거절)
               ↓ 진입      rank_batch → AutoTrader.enter → execute_trade(킬스위치·밴드·DART 게이트·RiskManager) → 1주 지정가
               ↓ 관리      30초 tick: 체결 폴링, 5분 TTL 취소, VWAP 이탈 조기청산
@@ -45,7 +45,7 @@
 
 | 단계 | 위치 | 내용 |
 |---|---|---|
-| 프리오픈 | `scripts/preopen_check.sh` | 읽기 전용. 자격증명과 `live_STOP`·`--paper` 정합(`:57-68`), `tools._LIVE_TRADE_QUANTITY==1`·밴드·킬스위치 경로 정적 확인(`:89-97`), 전체 pytest 와 실패 31건 기준선(`:109-123`), 키움 실조회(`:127-157`), 보유 대조(보고만), Anthropic 키·kr_quant·gptquant 쓰기 가능 확인(`:240-275`), `dart.db` 신선도(`:284-300`) |
+| 프리오픈 | `scripts/preopen_check.sh` | 읽기 전용. 자격증명과 `live_STOP`·`--paper` 정합(`:57-68`), `tools._LIVE_TRADE_QUANTITY==1`·밴드·킬스위치 경로 정적 확인(`:89-97`), 단위·통합 pytest(실패 불허), 키움 실조회(`:127-157`), 보유 대조(보고만), Anthropic 키·kr_quant·gptquant 쓰기 가능 확인(`:240-275`), `dart.db` 신선도(`:284-300`) |
 | 기동 | `scripts/news_signal_daemon.sh:24-105` | `flock` → `../quant-airflow/.env` 의 키움·Anthropic 키, `./.env` 의 `GPTQ_DATABASE_URL`, `KR_QUANT_DB` 를 `GPTQ_QUANT_AIRFLOW_DB_*` 로 분해 → `GPTQ_KIWOOM_IS_MOCK=false`, `DAYTRADE_NEWS_PREFILTER=1`, Toss 간격 20초 |
 | 락 | `news_signal_poller.py:577-604` | `main` → `parse_args`(`--paper` 와 `--confirm-real` 동시 사용 거부) → `run` 이 core `InstanceLock` 획득(`data/auto_trader_paper/poller.lock` 또는 `data/auto_trader/poller.lock`) → `_run_locked` |
 | 클라이언트 | `news_signal_poller.py:659-721` | `DatabaseManager(GPTQ_DATABASE_URL)`, `KiwoomAPI` → `KiwoomBroker.connect`, `QuantAirflowDBClient(statement_timeout_s=30)`, `SignalGenerator(min_confidence=0)`, 종목마스터·전일 세션 확인, `log_no_chase_basis`, 09:00:30 까지 대기 |
@@ -224,7 +224,7 @@ scripts/eval/replay_parity.main (require_backtest_host: simnode 전용)
 | `KQC_RUNS_ROOT` | krx-quant-core | 실행 장부 루트 | 선택 |
 | `E2E_BASE_URL` | `tests/e2e` | e2e 대상 | 선택 |
 
-pydantic-settings(`shared/config/settings.py`, 루트 `Settings` 가 `.env` 를 읽고 중첩 구분자는 `__`):
+pydantic-settings(`shared/config/settings.py`, 아래 변수는 프로세스 환경에서만 읽는다. `.env` 는 셸에서 먼저 불러와야 한다):
 
 | 접두사 | 필드 (기본값) |
 |---|---|
