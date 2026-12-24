@@ -238,3 +238,18 @@ def test_limit_is_rounded_to_a_valid_tick_like_kiwoom_broker(
     # KiwoomBroker sends round_to_tick(limit, KOSPI): rounded down.
     assert [o.price for o in broker._paper.open_orders()] == [69_900]
     assert result.limit_price == Decimal(69_950)  # the order as AutoTrader sent it
+
+
+def test_positions_carry_the_last_seen_price(data: _FakeData, broker: CorePaperBroker) -> None:
+    """Without a price RiskManager counts the holding as 0 KRW and the exposure cap never binds."""
+    data.quotes["005930"] = _quote(70_000, 70_100, 70_000)
+    broker.get_quote("005930")
+    broker.place_order(_limit(OrderSide.BUY, 70_100))
+    broker.get_quote("005930")
+    [pos] = broker.get_positions()
+    assert (pos.current_price, pos.market_value) == (Decimal(70_000), Decimal(70_000))
+
+    data.quotes["005930"] = _quote(80_000, 80_100, 80_100)
+    broker.get_quote("005930")
+    [pos] = broker.get_positions()
+    assert pos.market_value == Decimal(80_100)

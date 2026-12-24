@@ -99,6 +99,49 @@ def ledger_trades(
     return out
 
 
+def uncounted_entries(events: Iterable[Mapping]) -> list[tuple[dt.date, str]]:
+    """샀거나 샀을 수 있는데 ``ledger_trades`` 가 거래로 만들지 않는 진입.
+
+    ``ledger_trades`` 는 ``entry_resolved`` 와 ``exit_submitted`` 가 둘 다 있는 진입만 센다. 나머지는
+    손익 없이 표본에서 빠진다 -- 하한가로 매수호가가 없어 팔지 못한 날이 대표적이라, 빠지는 쪽은
+    주로 큰 손실이다. 넣는 것:
+
+    - 제출된 진입 중 미체결 취소(``entry_cancelled`` 의 ``filled`` 0)가 아니고 거래로 세지 않은 것
+      (체결 여부를 모르는 것 포함)
+    - ``entry_unknown`` 중 실제로 산 증거가 있는 것(``exit_submitted`` 또는 ``overnight_positions``).
+      증거가 없으면 브로커 거부로 보고 뺀다.
+
+    Args:
+        events: One day's ledger events.
+
+    Returns:
+        ``(entry day, ticker)`` in ledger order.
+    """
+    events = list(events)
+    unfilled = {
+        e["order_id"]
+        for e in events
+        if e.get("event") == "entry_cancelled" and int(e.get("filled") or 0) == 0
+    }
+    resolved = {e["order_id"] for e in events if e.get("event") == "entry_resolved"}
+    exited = {e["ticker"] for e in events if e.get("event") == "exit_submitted"}
+    overnight = {
+        t for e in events if e.get("event") == "overnight_positions" for t in e["positions"]
+    }
+    out: list[tuple[dt.date, str]] = []
+    for e in events:
+        if e.get("event") == "entry_submitted":
+            order_id, ticker = e["order_id"], e["ticker"]
+            missed = order_id not in unfilled and not (order_id in resolved and ticker in exited)
+        elif e.get("event") == "entry_unknown":
+            missed = e["ticker"] in exited | overnight
+        else:
+            continue
+        if missed:
+            out.append((dt.datetime.fromisoformat(e["ts"]).date(), e["ticker"]))
+    return out
+
+
 def drop_days_without_market(
     trades: list[Trade], has_bars: Callable[[str, dt.date], bool]
 ) -> tuple[list[Trade], list[dt.date]]:
