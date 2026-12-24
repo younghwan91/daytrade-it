@@ -34,6 +34,8 @@ from daytrade_it.infrastructure.brokers.base import (
 from daytrade_it.shared.errors import BrokerError, OrderNotFoundError, OrderRejectedError
 from daytrade_it.shared.jsonl import read_jsonl
 
+_REAL_DISCLOSURE_BLOCKS = auto_trader._disclosure_blocks  # the fixture below stubs it
+
 
 class Clock:
     def __init__(self, hhmm: str) -> None:
@@ -1462,3 +1464,82 @@ def test_damaged_day_without_restored_entry_still_reads_positions(tmp_path: Path
     broker.position_calls = 0
     assert trader._own_holdings() == {}  # nothing restored as ours: never sold
     assert broker.position_calls == 1
+
+
+# -- ledger that cannot be written ------------------------------------------------
+
+
+@pytest.fixture
+def disk(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+    """`disk["full"] = True` makes every ledger append raise ENOSPC."""
+    state = {"full": False}
+    append = auto_trader.append_jsonl_line
+
+    def maybe(path: Path, line: str) -> None:
+        if state["full"]:
+            raise OSError(28, "No space left on device")
+        append(path, line)
+
+    monkeypatch.setattr(auto_trader, "append_jsonl_line", maybe)
+    return state
+
+
+async def test_unwritten_entry_is_not_ordered_twice(tmp_path: Path, disk: dict[str, bool]) -> None:
+    """The append raised before the entry was known in memory, so each signal bought again."""
+    broker, clock = FakeBroker(), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    trader._ensure_day()
+    trader._ensure_baseline()
+    disk["full"] = True
+    for ticker in ("005930", "005930", "000660"):
+        await trader.enter(_signal(ticker))
+    assert [o.ticker for o in broker.orders] == ["005930"]
+
+    clock.advance(minutes=30)  # the order is still tracked: cancelled at its TTL
+    trader.manage()
+    assert broker.cancelled == ["0000001"]
+
+    disk["full"] = False
+    trader.manage()
+    assert _events(tmp_path) == ["baseline", "entry_submitted", "entry_cancelled"]
+    await trader.enter(_signal("000660"))  # written again: entries resume
+    assert [o.ticker for o in broker.orders] == ["005930", "000660"]
+
+
+async def test_no_entry_when_the_baseline_cannot_be_written(
+    tmp_path: Path, disk: dict[str, bool]
+) -> None:
+    broker = FakeBroker()
+    disk["full"] = True
+    await _trader(tmp_path, broker, Clock("10:00")).enter(_signal())
+    assert broker.orders == []
+
+
+async def test_unwritten_exit_is_not_sold_twice(tmp_path: Path, disk: dict[str, bool]) -> None:
+    broker, clock = FakeBroker(), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal())
+    broker.fill("0000001", "005930")
+    disk["full"] = True
+    clock.now = clock.now.replace(hour=15, minute=19)
+    trader.manage()
+    clock.advance(seconds=30)
+    trader.manage()
+    assert [o.side for o in broker.orders] == [OrderSide.BUY, OrderSide.SELL]
+
+
+async def test_daily_entry_cap_refuses_the_next_ticker(tmp_path: Path) -> None:
+    broker = FakeBroker()
+    trader = _trader(tmp_path, broker, Clock("10:00"), limits=TradingLimits(max_entries_per_day=1))
+    await trader.enter(_signal("005930"))
+    await trader.enter(_signal("000660"))
+    assert [o.ticker for o in broker.orders] == ["005930"]
+
+
+def test_add_on_disclosure_check_fails_closed_without_the_dart_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from daytrade_it.interfaces.mcp import tools
+
+    monkeypatch.setattr(tools, "_DART_DB_PATH", tmp_path / "missing.db")
+    assert _REAL_DISCLOSURE_BLOCKS("005930") is True

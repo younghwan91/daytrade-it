@@ -199,6 +199,7 @@ async def test_paper_pair_skips_the_signal_db_and_dedups_in_memory(
         raise AssertionError("paper mode must not touch the signal DB")
 
     monkeypatch.setattr(news_signal_poller, "UnitOfWork", no_db)
+    monkeypatch.setattr(news_signal_poller, "_scoring_failures", 5)
     log = _RecordingLogger()
     monkeypatch.setattr(news_signal_poller, "logger", log)
     ticker = Ticker(value="005930")
@@ -271,6 +272,7 @@ async def test_paper_pair_skips_the_signal_db_and_dedups_in_memory(
         article, ticker, stock, judgments=JudgmentLog(tmp_path, dt.date.today()), **kw
     )
     assert len(pending) == 1
+    assert news_signal_poller._scoring_failures == 0  # a success resets the failure streak
     assert paper_seen == {f"{article.id}|005930"}
     # The composite keeps the no-chase basis (combine_signals rebuilds metadata) and the
     # PERSISTED log carries it, so the forward gate can count daily-close fallbacks.
@@ -664,9 +666,14 @@ def test_startup_db_failure_disconnects_the_broker_and_returns(
 def test_runtime_data_paths_are_anchored_to_the_repo_root() -> None:
     """A-01: started from another cwd, relative paths missed `data/live_STOP` and
     began with an empty ledger. Every runtime path must be absolute, under the repo."""
-    import news_signal_poller as p
+    import runpy
+    from types import SimpleNamespace
 
-    repo = Path(p.__file__).resolve().parents[1]
+    import news_signal_poller
+
+    # A fresh execution: the imported module's paths are redirected by tests/conftest.py.
+    p = SimpleNamespace(**runpy.run_path(str(news_signal_poller.__file__), run_name="fresh"))
+    repo = Path(news_signal_poller.__file__).resolve().parents[1]
     assert repo == p.REPO_ROOT
     assert p.KILL_SWITCH_PATH.is_absolute()
     assert p.KILL_SWITCH_PATH.parts[-2:] == ("data", "live_STOP")
@@ -887,3 +894,162 @@ def test_tick_pins_are_replaced_whole_never_rewritten_in_place(
         assert reader.read() == "# old\n000660\n"
     assert path.read_text(encoding="utf-8").splitlines()[1:] == ["005930"]
     assert [p.name for p in tmp_path.iterdir()] == [path.name]
+
+
+def test_the_suite_never_points_at_the_real_pin_file() -> None:
+    """The 08:45 preopen runs this suite; it used to overwrite scalp-it's live pin file."""
+    import news_signal_poller
+    import scripts.news_signal_poller as packaged
+
+    for module in (news_signal_poller, packaged):
+        assert "scalp-it" not in module.TICK_PIN_PATH.parts
+
+
+class _LoopEnded(BaseException):
+    """Leaves the endless poll loop from a fake; not an Exception, so nothing swallows it."""
+
+
+class _LoopHarness:
+    """Runs the real `_run_locked` with fake clients and records what it builds and calls."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ticks: int) -> None:
+        from types import SimpleNamespace
+
+        import news_signal_poller as p
+
+        harness = self
+        self.trader_args: tuple | None = None
+        self.managed = 0
+        self.polls = 0
+
+        class _Engine:
+            async def dispose(self) -> None: ...
+
+        class _Broker:
+            def __init__(self, api: object) -> None: ...
+
+            def connect(self) -> bool:
+                return True
+
+            def disconnect(self) -> None: ...
+
+        class _KrQuant:
+            def __init__(self, *a: object, **kw: object) -> None: ...
+
+            def get_stock_master(self) -> dict:
+                return {}
+
+            def get_adjusted_daily_bars(self, *a: object, **kw: object) -> list:
+                return [SimpleNamespace(date=dt.date.today() - dt.timedelta(days=1))]
+
+            def get_regular_session_close(self, *a: object, **kw: object) -> None:
+                return None
+
+            def close(self) -> None: ...
+
+        class _Clients:
+            poll_interval = 0
+
+            async def __aenter__(self) -> "_Clients":
+                return self
+
+            async def __aexit__(self, *_: object) -> None: ...
+
+            async def poll_once(self) -> list:
+                harness.polls += 1
+                return []
+
+        class _Trader:
+            def __init__(self, broker: object, ledger_dir: Path, *, live: bool) -> None:
+                harness.trader_args = (type(broker).__name__, ledger_dir, live)
+
+            def manage(self) -> None:
+                harness.managed += 1
+                if harness.managed > ticks:
+                    raise _LoopEnded
+
+            def _own_holdings(self) -> list:
+                return []
+
+            def report_leftovers(self) -> None: ...
+
+        async def no_sleep(_seconds: float) -> None: ...
+
+        self.broker_name = _Broker.__name__
+        monkeypatch.setenv("GPTQ_DATABASE_URL", "postgresql://x/y")  # pragma: allowlist secret
+        monkeypatch.setenv("KIWOOM_APP_KEY", "k")
+        monkeypatch.setenv("KIWOOM_APP_SECRET", "s")
+        for name, value in {
+            "DatabaseManager": lambda **_kw: SimpleNamespace(engine=_Engine()),
+            "KiwoomAPI": lambda **_kw: object(),
+            "KiwoomBroker": _Broker,
+            "QuantAirflowDBClient": _KrQuant,
+            "AnthropicClient": _Clients,
+            "TossNewsClient": _Clients,
+            "AutoTrader": _Trader,
+            "JUDGMENT_DIR": tmp_path / "judgments",
+            "JUDGMENT_DIR_PAPER": tmp_path / "judgments_paper",
+            "logger": _RecordingLogger(),
+        }.items():
+            monkeypatch.setattr(p, name, value)
+        monkeypatch.setattr(p.asyncio, "sleep", no_sleep)
+
+    def run(self, *, execute: bool, confirm_real: bool, paper: bool) -> None:
+        import asyncio
+
+        import news_signal_poller
+
+        with pytest.raises(_LoopEnded):
+            asyncio.run(
+                news_signal_poller._run_locked(
+                    once=False,
+                    stop_at=dt.time.max,
+                    execute=execute,
+                    confirm_real=confirm_real,
+                    exits_until=dt.time.max,
+                    paper=paper,
+                )
+            )
+
+
+@pytest.mark.parametrize("mode", ["dry_run", "live", "paper"])
+def test_each_mode_builds_its_own_broker_ledger_and_kill_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """--paper must never hand the real broker to the trader; --execute alone must not order."""
+    import news_signal_poller as p
+
+    from daytrade_it.interfaces.mcp import tools
+
+    harness = _LoopHarness(monkeypatch, tmp_path, ticks=1)
+    harness.run(execute=True, confirm_real=mode == "live", paper=mode == "paper")
+
+    real = harness.broker_name
+    assert (*harness.trader_args, tools._KILL_SWITCH_PATH) == {
+        "dry_run": (real, p.LEDGER_DIR, False, p.KILL_SWITCH_PATH),
+        "live": (real, p.LEDGER_DIR, True, p.KILL_SWITCH_PATH),
+        "paper": ("CorePaperBroker", p.PAPER_LEDGER_DIR, True, p.PAPER_KILL_SWITCH_PATH),
+    }[mode]
+
+
+@pytest.mark.parametrize("paper", [False, True])
+def test_kill_switch_stops_polling_but_exits_stay_managed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, paper: bool
+) -> None:
+    """Each mode obeys only its own stop file, and the loop keeps managing exits under it."""
+    import news_signal_poller as p
+
+    own, other = p.KILL_SWITCH_PATH, p.PAPER_KILL_SWITCH_PATH
+    if paper:
+        own, other = other, own
+
+    own.touch()
+    stopped = _LoopHarness(monkeypatch, tmp_path, ticks=3)
+    stopped.run(execute=True, confirm_real=False, paper=paper)
+    assert (stopped.managed, stopped.polls) == (4, 0)
+
+    own.unlink()
+    other.touch()
+    running = _LoopHarness(monkeypatch, tmp_path, ticks=3)
+    running.run(execute=True, confirm_real=False, paper=paper)
+    assert running.polls == 3

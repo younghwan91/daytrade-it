@@ -108,12 +108,11 @@ fi
 
 # ───────────────────────────────────────────────────────── 4. 테스트 베이스라인
 sec "4) 테스트 베이스라인"
-# 알려진 기존 실패(e2e 워크플로 테스트 31건, DB/API 서버 의존). 이보다 늘면 회귀,
-# 같거나 줄면 통과 -- 누가 기존 실패를 고쳐도 점검이 거짓 FAIL 을 내지 않게 한다.
-KNOWN_FAILURES=31
-TEST_OUT=$(uv run pytest tests -q --no-cov 2>&1 | tail -1)
+# tests/e2e 는 API 서버가 있어야 해 늘 31건이 실패했다. 실패 수로 봐주면 진짜 회귀가
+# 그 안에 숨으므로, CI 와 같은 묶음만 돌리고 실패를 하나도 허용하지 않는다.
+TEST_OUT=$(uv run pytest tests/unit tests/integration -q --no-cov 2>&1 | tail -1)
 . scripts/shlib/pytest_summary_check.sh
-pytest_summary_check "$TEST_OUT" "$KNOWN_FAILURES"
+pytest_summary_check "$TEST_OUT"
 
 # ────────────────────────────────────────────────────── 5. 실계좌 조회(읽기 전용)
 sec "5) 실계좌 조회 (읽기 전용 -- 주문 없음)"

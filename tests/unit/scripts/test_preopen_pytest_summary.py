@@ -19,10 +19,8 @@ pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
     ("summary", "verdict"),
     [
         ("===== 1403 passed, 13 skipped in 56.66s =====", "OK"),
-        ("===== 31 failed, 1403 passed in 60s =====", "WARN"),
-        ("===== 32 failed, 1403 passed in 60s =====", "FAIL"),
+        ("===== 1 failed, 1403 passed in 60s =====", "FAIL"),
         ("===== 3 passed, 40 errors in 2s =====", "FAIL"),
-        ("===== 31 failed, 1403 passed, 1 error in 60s =====", "FAIL"),
         ("===== 2 errors in 0.5s =====", "FAIL"),
         ("error: Failed to spawn: `pytest`", "FAIL"),
         ("", "FAIL"),
@@ -31,8 +29,8 @@ pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
 def test_summary_verdict(summary: str, verdict: str) -> None:
     script = (
         "set -uo pipefail\n"
-        "ok() { echo OK; }\nwarn() { echo WARN; }\nbad() { echo FAIL; }\n"
-        f'. "{LIB}"\npytest_summary_check "$1" 31\n'
+        "ok() { echo OK; }\nbad() { echo FAIL; }\n"
+        f'. "{LIB}"\npytest_summary_check "$1"\n'
     )
     done = subprocess.run(
         [str(BASH), "-c", script, "bash", summary], capture_output=True, text=True, check=True
