@@ -737,7 +737,7 @@ class AutoTrader:
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 append_jsonl_line(path, line)
-            except OSError:
+            except Exception:  # manage() calls this first: a ledger error must not stop exits
                 logger.exception(
                     "auto_trader: LEDGER WRITE FAILED -- kept in memory and retried, "
                     "no new entries until written; do not restart",

@@ -1526,6 +1526,24 @@ async def test_no_entry_when_the_baseline_cannot_be_written(
     assert broker.orders == []
 
 
+async def test_a_ledger_error_of_any_kind_does_not_stop_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only OSError was caught, so another error made every manage() raise before exits."""
+    broker, clock = FakeBroker(), Clock("10:00")
+    trader = _trader(tmp_path, broker, clock)
+    await trader.enter(_signal())
+    broker.fill("0000001", "005930")
+
+    def broken(path: Path, line: str) -> None:
+        raise ValueError("not an OSError")
+
+    monkeypatch.setattr(auto_trader, "append_jsonl_line", broken)
+    clock.now = clock.now.replace(hour=15, minute=19)
+    trader.manage()
+    assert [o.side for o in broker.orders] == [OrderSide.BUY, OrderSide.SELL]
+
+
 async def test_unwritten_exit_is_not_sold_twice(tmp_path: Path, disk: dict[str, bool]) -> None:
     broker, clock = FakeBroker(), Clock("10:00")
     trader = _trader(tmp_path, broker, clock)
