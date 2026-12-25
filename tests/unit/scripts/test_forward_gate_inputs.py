@@ -21,9 +21,11 @@ from forward_gate import (  # noqa: E402
     OUT,
     REGULAR_OUT,
     collect_trades,
+    collect_uncounted,
     output_dirs,
     random_control,
     select_ledgers,
+    withhold_on_missing_trades,
     withhold_on_unreadable,
     write_report,
 )
@@ -225,3 +227,31 @@ def test_only_the_both_run_writes_the_official_reports(tmp_path: Path) -> None:
     assert not (regular_out / "latest.json").exists()
     assert (out / "paper" / "latest.json").exists()
     assert (regular_out / "paper" / "latest.json").exists()
+
+
+def test_entry_without_an_exit_order_withholds_promote_except_on_holidays(tmp_path: Path) -> None:
+    _ledger(tmp_path, "auto_trader_paper", D1)
+    for day in (D2, D3):
+        _write(
+            tmp_path / "auto_trader_paper" / f"{day.isoformat()}.jsonl",
+            _trade_rows(day)[:2],  # bought, no exit_submitted
+        )
+    files, _ = select_ledgers(tmp_path, LEDGER_CHOICES["both"], D1)
+    uncounted = collect_uncounted(files, holidays=[D3])
+    assert uncounted == {D2.isoformat(): ["005930"]}
+
+    clean = {"promote": True}
+    withhold_on_missing_trades(clean, {}, [])
+    assert clean["promote"] is True
+    assert "promote_withheld" not in clean
+
+    rep = {"promote": True}
+    withhold_on_unreadable(rep, {"auto_trader_paper/x.jsonl": [1]})
+    withhold_on_missing_trades(rep, uncounted, [D1])
+    assert rep["promote"] is False
+    assert rep["promote_gates"] is True
+    assert rep["promote_withheld"].split("; ") == [
+        "1 unreadable input line(s) in 1 file(s)",
+        "1 entry(ies) not counted as trades on 1 day(s)",
+        "1 session(s) dropped for missing minute bars",
+    ]

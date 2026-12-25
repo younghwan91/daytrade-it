@@ -84,6 +84,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import functools
 import json
 import subprocess
 import types
@@ -329,6 +330,7 @@ def limits_from_strings(raw: Mapping[str, str]) -> TradingLimits:
     return TradingLimits(**{k: _decode_limit(hints[k], v, k) for k, v in raw.items() if k in known})
 
 
+@functools.cache
 def _git_sha() -> str | None:
     """`git rev-parse HEAD` of this checkout, or None (no git, detached copy, timeout).
 
@@ -678,6 +680,11 @@ class AutoTrader:
         #: In-memory only: after a restart the first check simply runs at once.
         self._last_exit_check: dict[str, dt.datetime] = {}
         self._last_fill_check: dict[str, dt.datetime] = {}
+        #: Tickers held at the last successful holdings read (`_own_holdings`), for callers
+        #: that must not cost another read on the app key shared with scalp-it.
+        self.last_held: frozenset[str] = frozenset()
+        #: Rows applied in memory whose write failed (file, line), oldest first (`_flush`).
+        self._unwritten: list[tuple[Path, str]] = []
         #: Last damaged-ledger report (`_report_damaged_day`); in-memory, like the above.
         self._last_damage_report: dt.datetime | None = None
 
@@ -700,16 +707,46 @@ class AutoTrader:
         The row is ``ts``, ``event``, ``live`` and then the payload keys in order
         (schemas in ``ledger_schema``; values are JSON-native, ``default=str`` is a guard).
 
+        A failed write (disk full, permissions) does not raise: the order behind the row
+        already exists, so the in-memory state must know it or the next tick sends it
+        again. The row is kept and retried (`_flush`); until it is on disk ``enter`` and
+        the add-on refuse new buys, because a restart would not know about it.
+
         Args:
             event: Ledger event name (a key of ``ledger_schema.LEDGER_PAYLOAD_SCHEMAS``).
             payload: The event's fields, built with its payload TypedDict.
         """
-        self._ledger_dir.mkdir(parents=True, exist_ok=True)
         row = {"ts": self._clock().isoformat(), "event": event, "live": self._live, **payload}
-        append_jsonl_line(
-            self._ledger_path(self._today()), json.dumps(row, ensure_ascii=False, default=str)
-        )
         self._apply(row)
+        self._unwritten.append(
+            (
+                self._ledger_path(self._today()),
+                json.dumps(row, ensure_ascii=False, default=str),
+            )
+        )
+        self._flush()
+
+    def _flush(self) -> bool:
+        """Write the rows not yet on disk, in order, stopping at the first failure.
+
+        Returns:
+            True when every row is on disk.
+        """
+        while self._unwritten:
+            path, line = self._unwritten[0]
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                append_jsonl_line(path, line)
+            except Exception:  # manage() calls this first: a ledger error must not stop exits
+                logger.exception(
+                    "auto_trader: LEDGER WRITE FAILED -- kept in memory and retried, "
+                    "no new entries until written; do not restart",
+                    path=str(path),
+                    unwritten=len(self._unwritten),
+                )
+                return False
+            self._unwritten.pop(0)
+        return True
 
     def _apply(self, row: dict[str, Any]) -> None:
         """Update the day state from one ledger row (unknown events are ignored).
@@ -868,6 +905,8 @@ class AutoTrader:
             return skip("not a BUY signal")
         if self._state.unreadable_lines:
             return skip("ledger damaged (unreadable lines) -- no new entries today")
+        if not self._flush():
+            return skip("ledger not writable -- no new entries")
         if not (lim.entry_start <= now.time() < lim.entry_end):
             return skip("outside entry window")
         if ticker in self._state.entries:
@@ -876,6 +915,8 @@ class AutoTrader:
             return skip("daily entry cap reached")
         if not self._ensure_baseline():
             return skip("no baseline holdings")
+        if self._unwritten:  # the baseline row itself could not be written
+            return skip("ledger not writable -- no new entries")
         assert self._state.baseline is not None
         if self._state.baseline.get(ticker, 0) > 0:
             return skip("user already holds this ticker")
@@ -982,13 +1023,19 @@ class AutoTrader:
     def _committed(self) -> Decimal:
         """Limit value of today's entries and add-ons not yet exited.
 
+        An entry cancelled unfilled bought nothing, so it holds no cash.
+
         Returns:
             Committed KRW.
         """
         s = self._state
         rows = [*s.entries.items(), *s.add_ons.items()]
         return sum(
-            (Decimal(row["limit"]) for t, row in rows if t not in s.exits and row.get("limit")),
+            (
+                Decimal(row["limit"])
+                for t, row in rows
+                if t not in s.exits and t not in s.never_filled and row.get("limit")
+            ),
             Decimal(0),
         )
 
@@ -1025,6 +1072,7 @@ class AutoTrader:
         for (`_report_damaged_day`), and runs exits only if `_exits_allowed`.
         """
         self._ensure_day()
+        self._flush()
         now = self._clock()
         self._poll_fills(now)
         for order_id, row in list(self._state.open_entry_orders.items()):
@@ -1320,6 +1368,8 @@ class AutoTrader:
             return skip("kill switch")
         if self._state.unreadable_lines:
             return skip("ledger damaged (unreadable lines) -- no add-ons today")
+        if self._unwritten:
+            return skip("ledger not writable -- no add-ons")
         try:
             quote = self._broker.get_quote(ticker)
             cash = self._broker.get_account().cash
@@ -1542,9 +1592,14 @@ class AutoTrader:
             Ticker -> shares, or None.
         """
         if not self._state.entries and not self._state.unreadable_lines:
+            self.last_held = frozenset()
             return {}
         above = self._above_baseline()
-        return None if above is None else self._own_from(above)
+        if above is None:
+            return None
+        own = self._own_from(above)
+        self.last_held = frozenset(own)
+        return own
 
     def report_leftovers(self) -> dict[str, int] | None:
         """Call at shutdown: record and loudly log any share still held.

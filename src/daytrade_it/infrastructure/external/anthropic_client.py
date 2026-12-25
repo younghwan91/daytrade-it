@@ -105,7 +105,19 @@ SIGNAL_THRESHOLD = 0.15
 
 
 class SchemaError(ValueError):
-    """LLM output didn't match the fixed schema -- caller's cue to retry."""
+    """LLM output didn't match the fixed schema -- caller's cue to retry.
+
+    Raised by the parser only. `AnthropicClient.score_article` retries on it and, when
+    the retries run out, raises `ArticleSchemaError` instead.
+    """
+
+
+class ArticleSchemaError(ExternalAPIError):
+    """Every reply for one (article, company) pair violated the schema.
+
+    The API answered, so the article is the likely cause. A type of its own lets callers
+    tell this from an outage.
+    """
 
 
 @dataclass(frozen=True)
@@ -827,7 +839,7 @@ class AnthropicClient:
             The validated ``ArticleFeatures``.
 
         Raises:
-            ExternalAPIError: If all ``_MAX_RETRIES + 1`` responses violate the schema.
+            ArticleSchemaError: If all ``_MAX_RETRIES + 1`` responses violate the schema.
             httpx.HTTPStatusError: If the API answers with a non-retryable non-2xx status,
                 or a transient one (429/529/5xx) persists past `_complete`'s retries.
             httpx.TransportError: If a timeout/network error persists past those retries.
@@ -854,6 +866,6 @@ class AnthropicClient:
                     attempt=attempt,
                     error=str(exc),
                 )
-        raise ExternalAPIError(
+        raise ArticleSchemaError(
             f"Article scoring failed schema validation after {_MAX_RETRIES + 1} attempts: {last_error}"
-        )
+        ) from last_error

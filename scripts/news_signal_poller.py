@@ -38,7 +38,7 @@ judged exactly as in live mode (same prefilter, same Claude calls), but
 nothing is shared with live dedup state: judgments go to
 `data/news_judgments_paper/` and signals are NOT persisted to the gptquant DB
 (dedup by (article, ticker) is in memory, plus the paper judgment log across
-restarts). Not in cron.
+restarts). `news_signal_daemon.sh` runs this mode.
 
 Single instance per mode: `run()` holds `<repo>/data/auto_trader/poller.lock`
 (live/dry-run) or `<repo>/data/auto_trader_paper/poller.lock` (`--paper`)
@@ -68,6 +68,7 @@ import sys
 import typing
 from dataclasses import asdict
 from pathlib import Path
+from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -82,14 +83,18 @@ from daytrade_it.application.news.judgment_schema import (
 )
 from daytrade_it.application.news.mention_prefilter import skip_reason
 from daytrade_it.application.signals.entry_filter import REGULAR_CLOSE_FROM
-from daytrade_it.application.signals.news_entry import build_entry_candidate
+from daytrade_it.application.signals.news_entry import build_entry_candidate, tradable_tickers
 from daytrade_it.application.trading.auto_trader import AutoTrader, rank_batch
 from daytrade_it.domain.entities.news import NewsArticle
 from daytrade_it.domain.services.signal_generator import SignalConfig, SignalGenerator
 from daytrade_it.domain.value_objects import Ticker
 from daytrade_it.infrastructure.brokers.base import KST, BrokerInterface
 from daytrade_it.infrastructure.brokers.kiwoom_broker import KiwoomBroker
-from daytrade_it.infrastructure.external.anthropic_client import AnthropicClient, ArticleFeatures
+from daytrade_it.infrastructure.external.anthropic_client import (
+    AnthropicClient,
+    ArticleFeatures,
+    ArticleSchemaError,
+)
 from daytrade_it.infrastructure.external.quant_airflow_db_client import (
     QuantAirflowDBClient,
     StockInfo,
@@ -188,6 +193,27 @@ _pinned_codes: dict[str, dt.datetime] = {}
 _pin_day: dt.date | None = None
 
 
+def _write_tick_pins(day: dt.date) -> None:
+    """핀 목록 파일을 통째로 바꿔 넣는다. scalp-it 이 없는 호스트에서는 아무것도 하지 않는다.
+
+    수집기가 60초마다 읽으므로 제자리에 쓰지 않는다 -- 비우고 쓰는 사이에 읽으면 핀이 전부
+    풀린 것으로 보인다(A-13).
+
+    Args:
+        day: Date written in the header line.
+    """
+    if not TICK_PIN_PATH.parent.is_dir():
+        return
+    tmp = TICK_PIN_PATH.with_name(TICK_PIN_PATH.name + ".tmp")
+    tmp.write_text(
+        f"# daytrade-it {day.isoformat()} 매수 판정 종목 "
+        f"(TTL {int(TICK_PIN_TTL.total_seconds() // 60)}분, 보유분은 종가까지)\n"
+        + "".join(f"{c}\n" for c in _pinned_codes),
+        encoding="utf-8",
+    )
+    tmp.replace(TICK_PIN_PATH)
+
+
 def _pin_for_tick_collection(code: str, *, held: bool = False) -> None:
     """매수 판정이 난 종목을 수집기 핀 목록에 넣고, 시간이 지나면 뺀다.
 
@@ -231,13 +257,7 @@ def _pin_for_tick_collection(code: str, *, held: bool = False) -> None:
     _pinned_codes.update(live)
 
     try:
-        if TICK_PIN_PATH.parent.is_dir():
-            TICK_PIN_PATH.write_text(
-                f"# daytrade-it {now.date().isoformat()} 매수 판정 종목 "
-                f"(TTL {int(TICK_PIN_TTL.total_seconds() // 60)}분, 보유분은 종가까지)\n"
-                + "".join(f"{c}\n" for c in _pinned_codes),
-                encoding="utf-8",
-            )
+        _write_tick_pins(now.date())
     except Exception:  # noqa: BLE001 -- 수집 실패가 매매를 멈춰서는 안 된다
         logger.warning("news_signal_poller: tick pin write failed", code=code)
 
@@ -256,13 +276,7 @@ def _sweep_tick_pins() -> None:
     _pinned_codes.clear()
     _pinned_codes.update(live)
     try:
-        if TICK_PIN_PATH.parent.is_dir():
-            TICK_PIN_PATH.write_text(
-                f"# daytrade-it {now.date().isoformat()} 매수 판정 종목 "
-                f"(TTL {int(TICK_PIN_TTL.total_seconds() // 60)}분, 보유분은 종가까지)\n"
-                + "".join(f"{c}\n" for c in _pinned_codes),
-                encoding="utf-8",
-            )
+        _write_tick_pins(now.date())
     except Exception:  # noqa: BLE001
         logger.warning("news_signal_poller: tick pin sweep failed")
 
@@ -278,6 +292,10 @@ V4_SHADOW_ENABLED = NewsShadowEnv().v4_shadow
 SCORING_FAILURE_LIMIT = 10
 
 _scoring_failures = 0
+
+#: 마지막으로 형식 오류(`ArticleSchemaError`)를 낸 기사. 한 기사는 최대 11쌍을 판정하므로, 모델이 JSON 을
+#: 안 내게 만드는 기사 하나가 쌍마다 세어져 혼자 한도를 채울 수 있었다. 기사당 한 번만 센다.
+_schema_failed_article: UUID | None = None
 
 
 class JudgmentLog:
@@ -468,8 +486,13 @@ async def process_pair(
             category=article.category,
         )
     except Exception as exc:
-        global _scoring_failures
-        _scoring_failures += 1
+        global _schema_failed_article, _scoring_failures
+        schema_failed = isinstance(exc, ArticleSchemaError)
+        repeated = schema_failed and article.id == _schema_failed_article
+        if schema_failed:
+            _schema_failed_article = article.id
+        if not repeated:
+            _scoring_failures += 1
         logger.exception(
             "news_signal_poller: scoring failed",
             article_id=str(article.id),
@@ -655,14 +678,8 @@ async def process_article(
         **deps: ``toss_detail`` (``detail_scraper()`` for the detail fetch) plus the remaining
             ``process_pair`` keyword arguments.
     """
-    # Published before the previous session closed: that session already
-    # had the chance to trade it, and the eval never measured such articles
-    # (every labeled pair traded on its first session after publication).
-    if article.published_at < stale_before:
-        return
-    if dt.datetime.now(KST) >= expires_at:
-        return
-    known = [(t, stocks[t.value]) for t in article.tickers if t.value in stocks]
+    # The same filter as the replay's (stale article, closed window, unknown stock).
+    known = tradable_tickers(article, stocks, stale_before, expires_at, dt.datetime.now(KST))
     if not known:
         return
     judgments = typing.cast(JudgmentLog, deps["judgments"])
@@ -940,7 +957,7 @@ async def _run_locked(
                     # 보유 중인 종목은 종가까지 핀을 연장한다 -- 청산 판단은
                     # 구독이 warm-up 된 유일한 자리라 미시구조를 실제로 쓸 수 있다.
                     try:
-                        for _held in trader._own_holdings():
+                        for _held in trader.last_held:  # manage() 가 방금 읽은 보유
                             _pin_for_tick_collection(_held, held=True)
                     except Exception:  # noqa: BLE001 -- 수집이 매매를 막지 않는다
                         logger.warning("news_signal_poller: held-pin refresh failed")
@@ -953,7 +970,9 @@ async def _run_locked(
                 # 있는 아카이브 날짜가 09-14, 09-15 이틀뿐이라 모든 판단이 거기서
                 # 막힌다. 멈춘 날을 데이터 없는 날로 버리지 않기 위한 구분이다.
                 stop_now = (
-                    kill_switch_active() if paper_seen is None else PAPER_KILL_SWITCH_PATH.exists()
+                    kill_switch_active()
+                    if paper_seen is None
+                    else stop_file_active(PAPER_KILL_SWITCH_PATH)
                 )
                 if stop_now:
                     if not kill_logged:
@@ -1014,6 +1033,7 @@ async def _run_locked(
             except Exception:
                 logger.exception("news_signal_poller: leftover position report failed")
         broker.disconnect()
+        db_client.close()
         await db.engine.dispose()
 
 

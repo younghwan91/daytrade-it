@@ -28,7 +28,6 @@ Sentiment-only signal discipline (Task 11 / Phase 4b):
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
 
 from daytrade_it.domain.entities import (
     NewsArticle,
@@ -36,7 +35,7 @@ from daytrade_it.domain.entities import (
     SignalSource,
     TradingSignal,
 )
-from daytrade_it.domain.value_objects import Confidence, Sentiment, Ticker
+from daytrade_it.domain.value_objects import Confidence, Sentiment
 
 
 @dataclass(frozen=True)
@@ -150,74 +149,6 @@ class SignalGenerator:
                 "sentiment_label": sentiment.label.value,
                 "article_source": article.source,
                 "article_title": article.title[:100],
-            },
-        )
-
-    def generate_from_ml_prediction(
-        self,
-        prediction: dict[str, Any],
-    ) -> TradingSignal | None:
-        """Generate a trading signal from ML model prediction.
-
-        Expected prediction format:
-        {
-            "ticker": str,
-            "direction": "BUY" | "SELL",
-            "confidence": float (0-1),
-            "predicted_return": float,
-            "predicted_drawdown": float,
-            "model_name": str (optional),
-            "features": dict (optional)
-        }
-
-        Args:
-            prediction: ML model prediction dictionary.
-
-        Returns:
-            TradingSignal if valid, None otherwise.
-        """
-        # Validate required fields
-        required_fields = ["ticker", "direction", "confidence"]
-        if not all(field in prediction for field in required_fields):
-            return None
-
-        try:
-            ticker = Ticker(value=prediction["ticker"])
-            confidence = float(prediction["confidence"])
-            direction = SignalDirection(prediction["direction"].upper())
-        except (ValueError, KeyError):
-            return None
-
-        # Check minimum confidence
-        if confidence < self.config.min_confidence:
-            return None
-
-        # Extract optional predictions
-        predicted_return = prediction.get("predicted_return")
-        predicted_drawdown = prediction.get("predicted_drawdown")
-
-        # Calculate risk/reward if metrics provided
-        risk_reward: Decimal | None = None
-        if (
-            predicted_return is not None
-            and predicted_drawdown is not None
-            and predicted_drawdown < 0
-        ):
-            risk_reward = Decimal(str(abs(predicted_return / predicted_drawdown)))
-
-        return TradingSignal(
-            ticker=ticker,
-            direction=direction,
-            confidence=Confidence(value=confidence),
-            source=SignalSource.ML,
-            predicted_return=Decimal(str(predicted_return)) if predicted_return else None,
-            predicted_drawdown=Decimal(str(predicted_drawdown)) if predicted_drawdown else None,
-            risk_reward_ratio=risk_reward,
-            expires_at=datetime.now(UTC) + timedelta(hours=self.config.signal_validity_hours),
-            metadata={
-                "source_type": "ml",
-                "model_name": prediction.get("model_name", "unknown"),
-                "features": prediction.get("features", {}),
             },
         )
 

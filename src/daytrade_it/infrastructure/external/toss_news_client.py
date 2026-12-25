@@ -28,7 +28,7 @@ subclass/monkeypatch. The live consumer is ``scripts/news_signal_poller.py``.
 from __future__ import annotations
 
 import asyncio
-import math
+import time
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid5
 
@@ -72,6 +72,11 @@ FULL_BODY_MAX_CHARS = 3000
 #: would drop the healthy feeds' articles for that poll.
 TOSS_OUTAGE_ALERT_SECONDS = 30 * 60
 
+#: Per-request timeout of the dashboard poll. The poller manages exits in the same loop:
+#: with the library's 3 tries of 15 s per feed a failing Toss held it for 105 s
+#: (2026-10-13 14:50), and could for over 150 s inside the closing exit window.
+DASHBOARD_TIMEOUT_S = 5.0
+
 
 def _new_seen_cache() -> Deduplicator[KrxNewsArticle]:
     """Dedup cache keyed by the library's stable ``NewsArticle.id``.
@@ -83,6 +88,21 @@ def _new_seen_cache() -> Deduplicator[KrxNewsArticle]:
         An empty ``Deduplicator`` keyed by ``NewsArticle.id``.
     """
     return Deduplicator(key=lambda a: a.id)
+
+
+def dashboard_scraper() -> TossScraper:
+    """``TossScraper`` for the poll: one short attempt per feed.
+
+    A failed feed is fetched again by the next poll, and the dashboard is a snapshot, so
+    nothing is lost by not retrying here. One slow feed does not drop the healthy ones.
+
+    Returns:
+        The configured scraper.
+    """
+    scraper = TossScraper()
+    scraper.max_retries = 1
+    scraper.timeout = DASHBOARD_TIMEOUT_S
+    return scraper
 
 
 def map_toss_article_to_domain(article: KrxNewsArticle) -> NewsArticle:
@@ -160,11 +180,11 @@ class TossNewsClient:
         self.poll_interval = (
             poll_interval if poll_interval is not None else settings.toss_poll_interval_seconds
         )
-        self._scraper = scraper or TossScraper()
+        self._scraper = scraper or dashboard_scraper()
         self._seen = _new_seen_cache()
         self._empty_streak = 0
-        #: Consecutive empty polls that make up ``TOSS_OUTAGE_ALERT_SECONDS``.
-        self.outage_alert_polls = max(1, math.ceil(TOSS_OUTAGE_ALERT_SECONDS / self.poll_interval))
+        self._empty_since = 0.0  # monotonic time of the first poll of the streak
+        self._outage_alerts = 0  # alerts already logged in this streak
 
         logger.info("TossNewsClient initialized", poll_interval=self.poll_interval)
 
@@ -207,34 +227,40 @@ class TossNewsClient:
     def _record_fetch(self, fetched: int) -> None:
         """Track consecutive empty polls and escalate a long run to an ERROR log.
 
-        The first empty poll is a WARNING; every ``outage_alert_polls``-th consecutive
-        one (``TOSS_OUTAGE_ALERT_SECONDS`` of polling) is an ERROR, so a full-day outage
-        keeps alerting. The first non-empty poll after an alert logs the recovery.
+        The first empty poll is a WARNING; then one ERROR per ``TOSS_OUTAGE_ALERT_SECONDS``
+        of elapsed time, so a full-day outage keeps alerting. Time is measured, not derived
+        from ``poll_interval``: the poller's loop polls less often than that setting asks.
+        The first non-empty poll after an alert logs the recovery.
 
         Args:
             fetched: Articles in this poll's snapshot (0 when the poll raised).
         """
         if fetched > 0:
-            if self._empty_streak >= self.outage_alert_polls:
+            if self._outage_alerts:
                 logger.info("Toss news feed recovered", empty_polls=self._empty_streak)
-            self._empty_streak = 0
+            self._empty_streak = self._outage_alerts = 0
             return
+        now = time.monotonic()
+        if self._empty_streak == 0:
+            self._empty_since = now
+            logger.warning("Toss news poll fetched no articles", empty_polls=1)
         self._empty_streak += 1
-        if self._empty_streak % self.outage_alert_polls == 0:
+        elapsed = now - self._empty_since
+        if elapsed >= TOSS_OUTAGE_ALERT_SECONDS * (self._outage_alerts + 1):
+            self._outage_alerts += 1
             logger.error(
                 "Toss news: no articles in consecutive polls -- Toss feeds down?",
                 empty_polls=self._empty_streak,
-                minutes=round(self._empty_streak * self.poll_interval / 60),
+                minutes=round(elapsed / 60),
             )
-        elif self._empty_streak == 1:
-            logger.warning("Toss news poll fetched no articles", empty_polls=1)
 
     async def poll_once(self) -> list[NewsArticle]:
         """Fetch the current Toss dashboard snapshot and return only new articles.
 
         Returns:
             Domain articles whose library id was not returned by an earlier
-            poll of this client; they are added to the dedup cache.
+            poll of this client; they are added to the dedup cache. An article
+            the domain model rejects is logged and left out.
 
         Raises:
             TossNewsAPIError: If the underlying scraper call raises. Per-feed
@@ -265,7 +291,19 @@ class TossNewsClient:
             seen_total=len(self._seen),
         )
 
-        return [map_toss_article_to_domain(a) for a in new_articles]
+        # `filter_new` has already marked the whole batch seen: letting one article the
+        # domain rejects (e.g. an over-long title) raise would lose the others for good.
+        mapped: list[NewsArticle] = []
+        for raw in new_articles:
+            try:
+                mapped.append(map_toss_article_to_domain(raw))
+            except ValueError as exc:
+                logger.warning(
+                    "Toss news article skipped: not mappable",
+                    article=raw.id,
+                    error=str(exc),
+                )
+        return mapped
 
     async def poll_forever(
         self,

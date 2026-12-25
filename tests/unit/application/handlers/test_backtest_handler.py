@@ -10,8 +10,10 @@ cost model.
 from __future__ import annotations
 
 import datetime as dt
+from dataclasses import replace
 from decimal import Decimal
 
+import pytest
 from krx_quant_core.execution.book import PositionBook
 from krx_quant_core.execution.events import Fill
 
@@ -169,3 +171,51 @@ async def test_final_capital_includes_end_liquidation_costs() -> None:
     last = result.equity_curve[-1]
     assert last["cash"] == last["equity"]
     assert last["drawdown"] > 0  # 청산 비용만큼 고점(초기자본) 아래
+
+
+class _FakeMultiMarketData:
+    def __init__(self, bars: dict[str, list[AdjustedDailyBar]]) -> None:
+        self._bars = bars
+
+    def get_adjusted_daily_bars(self, ticker, *, start, end):  # noqa: ANN001, ANN201
+        return self._bars[ticker.value]
+
+
+async def _run_many(bars: dict[str, list[AdjustedDailyBar]]):  # noqa: ANN202
+    bars = {
+        code: [b.model_copy(update={"code": code}) for b in rows] for code, rows in bars.items()
+    }
+    handler = BacktestHandler(market_data_client=_FakeMultiMarketData(bars))  # type: ignore[arg-type]
+    return await handler.handle(replace(_command(), tickers=list(bars)))
+
+
+async def test_same_day_buys_never_exceed_cash() -> None:
+    rows = [_bar(1, 10_000, volume=2_000_000), _bar(2, 9_900), _bar(3, 9_900)]
+    result = await _run_many({f"{i:06d}": rows for i in range(1, 21)})
+
+    assert len(result.trades) == 20
+    assert sum(t.entry_price * t.quantity for t in result.trades) <= Decimal("10000000")
+    assert min(p["cash"] for p in result.equity_curve) >= 0
+
+
+async def test_drawdown_peak_ignores_equity_from_partway_through_a_day() -> None:
+    # Day 3: the first ticker rises as much as the second falls, so day-end equity is flat.
+    result = await _run_many(
+        {
+            "000001": [
+                _bar(1, 10_000, volume=2_000_000),
+                _bar(2, 9_999),
+                _bar(3, 10_200),
+                _bar(4, 10_200),
+            ],
+            "000002": [
+                _bar(1, 10_000, volume=2_000_000),
+                _bar(2, 9_999),
+                _bar(3, 9_801),
+                _bar(4, 9_801),
+            ],
+        }
+    )
+    upto_day3 = [float(p["equity"]) for p in result.equity_curve[:3]]
+    peak = max(10_000_000, *upto_day3)
+    assert result.equity_curve[2]["drawdown"] == pytest.approx((peak - upto_day3[-1]) / peak)

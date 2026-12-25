@@ -37,7 +37,7 @@ class Ticker(ValueObject):
             raise ValueError("Ticker cannot be empty")
 
         # Check for exactly 6 digits (KRX stock code format)
-        if not re.match(r"^\d{6}$", v):
+        if not re.fullmatch(r"[0-9]{6}", v):
             raise ValueError("Ticker must be a 6-digit KRX code (e.g. '005930')")
 
         return v

@@ -7,7 +7,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from daytrade_it.domain.entities.signal import SignalDirection
 from daytrade_it.domain.entities.trade import TradeStatus
@@ -46,10 +46,7 @@ class TradeResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        """Pydantic config: allow construction from ORM/entity attributes."""
-
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class TradeCreateRequest(BaseModel):

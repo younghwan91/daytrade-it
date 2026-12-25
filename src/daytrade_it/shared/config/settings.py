@@ -25,8 +25,6 @@ Environment Variables:
 
 from __future__ import annotations
 
-import re
-from datetime import time
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
@@ -38,7 +36,6 @@ from pydantic import (
     RedisDsn,
     SecretStr,
     field_validator,
-    model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -57,15 +54,6 @@ class LogFormat(StrEnum):
     JSON = "json"
     TEXT = "text"
     CONSOLE = "console"
-
-
-class BrokerType(StrEnum):
-    """Supported broker types."""
-
-    PAPER = "paper"
-    ALPACA = "alpaca"
-    IBKR = "ibkr"
-    KIWOOM = "kiwoom"
 
 
 # =============================================================================
@@ -88,6 +76,7 @@ class DatabaseSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_DATABASE_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     url: PostgresDsn = Field(
@@ -148,6 +137,7 @@ class RedisSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_REDIS_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     url: RedisDsn = Field(
@@ -189,6 +179,7 @@ class OpenAISettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_OPENAI_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     api_key: SecretStr = Field(
@@ -253,6 +244,7 @@ class KrxNewsSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_KRX_NEWS_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     dart_api_key: SecretStr = Field(
@@ -314,6 +306,7 @@ class QuantAirflowDBSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_QUANT_AIRFLOW_DB_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     host: str = Field(
@@ -351,246 +344,6 @@ class QuantAirflowDBSettings(BaseSettings):
         return bool(self.password.get_secret_value())
 
 
-class TradingSettings(BaseSettings):
-    """
-    Trading window and risk management configuration.
-
-    Attributes:
-        window_start: Trading window start time (KST, Asia/Seoul). KRX's
-            regular session runs 09:00-15:30 KST with no separate pre/post-
-            market session in the sense US markets have.
-        window_end: Trading window end time (KST, Asia/Seoul).
-        max_position_size: Maximum position size in dollars.
-        min_risk_reward: Minimum risk/reward ratio for trades.
-        max_daily_loss: Maximum daily loss limit in dollars.
-        position_risk_percent: Percentage of portfolio risk per position.
-        min_signal_confidence: Minimum confidence for trade signals.
-        min_sentiment_score: Minimum sentiment score for trades.
-    """
-
-    model_config = SettingsConfigDict(
-        env_prefix="GPTQ_TRADING_",
-        extra="ignore",
-    )
-
-    window_start: time = Field(
-        default=time(9, 0),
-        description="Trading window start (KST, Asia/Seoul) -- KRX regular session opens 09:00",
-    )
-    window_end: time = Field(
-        default=time(15, 30),
-        description="Trading window end (KST, Asia/Seoul) -- KRX regular session closes 15:30",
-    )
-    max_position_size: float = Field(
-        default=10000.0,
-        ge=0.0,
-        description="Maximum position size in dollars",
-    )
-    min_risk_reward: float = Field(
-        default=1.5,
-        ge=0.0,
-        description="Minimum risk/reward ratio",
-    )
-    max_daily_loss: float = Field(
-        default=1000.0,
-        ge=0.0,
-        description="Maximum daily loss in dollars",
-    )
-    position_risk_percent: float = Field(
-        default=1.0,
-        ge=0.0,
-        le=100.0,
-        description="Position risk as percentage of portfolio",
-    )
-    min_signal_confidence: float = Field(
-        default=0.7,
-        ge=0.0,
-        le=1.0,
-        description="Minimum signal confidence threshold",
-    )
-    min_sentiment_score: float = Field(
-        default=0.5,
-        ge=0.0,
-        le=1.0,
-        description="Minimum sentiment score threshold",
-    )
-
-    @field_validator("window_start", "window_end", mode="before")
-    @classmethod
-    def parse_time(cls, v: Any) -> time:
-        """Parse time from string format HH:MM.
-
-        Args:
-            v: A ``time`` (passed through) or an ``"HH:MM"`` string.
-
-        Returns:
-            The parsed ``time``.
-
-        Raises:
-            ValueError: If ``v`` is not a valid ``HH:MM`` string or a ``time``.
-        """
-        if isinstance(v, time):
-            return v
-        if isinstance(v, str):
-            match = re.match(r"^(\d{1,2}):(\d{2})$", v.strip())
-            if match:
-                hour, minute = int(match.group(1)), int(match.group(2))
-                if 0 <= hour <= 23 and 0 <= minute <= 59:
-                    return time(hour, minute)
-            raise ValueError(f"Invalid time format: {v}. Expected HH:MM")
-        raise ValueError(f"Cannot parse time from {type(v)}")
-
-    @model_validator(mode="after")
-    def validate_window(self) -> TradingSettings:
-        """Ensure trading window end is after start.
-
-        Returns:
-            These settings unchanged.
-
-        Raises:
-            ValueError: If ``window_end`` is not after ``window_start``.
-        """
-        if self.window_end <= self.window_start:
-            raise ValueError("Trading window end must be after window start")
-        return self
-
-
-class BrokerSettings(BaseSettings):
-    """
-    Broker configuration settings.
-
-    Attributes:
-        type: Broker type (paper, alpaca, ibkr, kiwoom).
-        alpaca_api_key: Alpaca API key (required for alpaca broker).
-        alpaca_secret_key: Alpaca secret key (required for alpaca broker).
-        alpaca_base_url: Alpaca API base URL.
-        kiwoom_app_key: Kiwoom REST API app key (required for kiwoom broker).
-        kiwoom_app_secret: Kiwoom REST API app secret (required for kiwoom broker).
-        kiwoom_account_no: Kiwoom account number (reporting only).
-        kiwoom_is_mock: Use Kiwoom's mock-trading server instead of live/prod.
-    """
-
-    model_config = SettingsConfigDict(
-        env_prefix="GPTQ_",
-        extra="ignore",
-    )
-
-    type: BrokerType = Field(
-        default=BrokerType.PAPER,
-        # NOTE: pydantic-settings treats an `alias` as the *complete* env
-        # var name for that field and ignores `env_prefix` entirely once an
-        # alias is set (this is documented pydantic-settings behavior, not
-        # a bug in pydantic-settings itself -- the bug was here, using an
-        # unprefixed alias). So the alias must spell out the fully
-        # prefixed name (`GPTQ_BROKER_TYPE`) rather than the bare
-        # `broker_type`, or `env_prefix="GPTQ_"` above silently has no
-        # effect on this field and only the unprefixed `BROKER_TYPE` works.
-        alias="GPTQ_BROKER_TYPE",
-        description="Broker type",
-    )
-    alpaca_api_key: SecretStr | None = Field(
-        default=None,
-        description="Alpaca API key",
-    )
-    alpaca_secret_key: SecretStr | None = Field(
-        default=None,
-        description="Alpaca secret key",
-    )
-    alpaca_base_url: str = Field(
-        default="https://paper-api.alpaca.markets",
-        description="Alpaca API base URL",
-    )
-    kiwoom_app_key: SecretStr | None = Field(
-        default=None,
-        description="Kiwoom Securities REST API app key (required for kiwoom broker)",
-    )
-    kiwoom_app_secret: SecretStr | None = Field(
-        default=None,
-        description="Kiwoom Securities REST API app secret (required for kiwoom broker)",
-    )
-    kiwoom_account_no: str | None = Field(
-        default=None,
-        description="Kiwoom account number (used for reporting only -- not sent per-order)",
-    )
-    kiwoom_is_mock: bool = Field(
-        default=True,
-        description=(
-            "Use Kiwoom's mock-trading server (mockapi.kiwoom.com) instead of the live "
-            "production API. Defaults to True so a missing/unset env var never accidentally "
-            "targets live capital."
-        ),
-    )
-
-    @field_validator("alpaca_base_url")
-    @classmethod
-    def validate_alpaca_url(cls, v: str) -> str:
-        """Validate Alpaca base URL format.
-
-        Args:
-            v: Candidate base URL.
-
-        Returns:
-            The URL without a trailing slash.
-
-        Raises:
-            ValueError: If the URL does not start with ``http://`` or ``https://``.
-        """
-        if not v.startswith(("https://", "http://")):
-            raise ValueError("Alpaca base URL must start with http:// or https://")
-        return v.rstrip("/")
-
-    @model_validator(mode="after")
-    def validate_alpaca_credentials(self) -> BrokerSettings:
-        """Ensure Alpaca credentials are provided when using Alpaca broker.
-
-        Returns:
-            These settings unchanged.
-
-        Raises:
-            ValueError: If the broker type is ALPACA and the API or secret key is empty.
-        """
-        if self.type == BrokerType.ALPACA:
-            if not self.alpaca_api_key or not self.alpaca_api_key.get_secret_value():
-                raise ValueError("Alpaca API key is required when using Alpaca broker")
-            if not self.alpaca_secret_key or not self.alpaca_secret_key.get_secret_value():
-                raise ValueError("Alpaca secret key is required when using Alpaca broker")
-        return self
-
-    @model_validator(mode="after")
-    def validate_kiwoom_credentials(self) -> BrokerSettings:
-        """Ensure Kiwoom credentials are provided when using the Kiwoom broker.
-
-        Returns:
-            These settings unchanged.
-
-        Raises:
-            ValueError: If the broker type is KIWOOM and the app key or secret is empty.
-        """
-        if self.type == BrokerType.KIWOOM:
-            if not self.kiwoom_app_key or not self.kiwoom_app_key.get_secret_value():
-                raise ValueError("Kiwoom app key is required when using Kiwoom broker")
-            if not self.kiwoom_app_secret or not self.kiwoom_app_secret.get_secret_value():
-                raise ValueError("Kiwoom app secret is required when using Kiwoom broker")
-        return self
-
-    @property
-    def is_paper_trading(self) -> bool:
-        """Check if paper trading is enabled.
-
-        Whole-branch review finding #7: this used to also check
-        ``"paper" in self.alpaca_base_url.lower()`` -- but ``alpaca_base_url``
-        defaults to a string containing "paper" regardless of which
-        broker type is actually configured, so a live (non-mock)
-        ``KiwoomBroker`` was incorrectly reported as paper trading. The
-        correct check is: the broker type is literally ``PAPER``, or it's
-        Kiwoom running against Kiwoom's own mock-trading server
-        (``kiwoom_is_mock``).
-        """
-        return self.type == BrokerType.PAPER or (
-            self.type == BrokerType.KIWOOM and self.kiwoom_is_mock
-        )
-
-
 class ServerSettings(BaseSettings):
     """
     Server configuration settings.
@@ -606,6 +359,7 @@ class ServerSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     host: str = Field(
@@ -649,6 +403,7 @@ class LoggingSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_LOG_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
@@ -703,6 +458,7 @@ class MLSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     mlflow_tracking_uri: str = Field(
@@ -732,6 +488,7 @@ class SecuritySettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="GPTQ_",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     secret_key: SecretStr = Field(
@@ -812,6 +569,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         env_nested_delimiter="__",
         extra="ignore",
+        hide_input_in_errors=True,
         case_sensitive=False,
     )
 
@@ -831,8 +589,6 @@ class Settings(BaseSettings):
     openai: OpenAISettings = Field(default_factory=OpenAISettings)
     krx_news: KrxNewsSettings = Field(default_factory=KrxNewsSettings)
     quant_airflow_db: QuantAirflowDBSettings = Field(default_factory=QuantAirflowDBSettings)
-    trading: TradingSettings = Field(default_factory=TradingSettings)
-    broker: BrokerSettings = Field(default_factory=BrokerSettings)
     server: ServerSettings = Field(default_factory=ServerSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
     ml: MLSettings = Field(default_factory=MLSettings)

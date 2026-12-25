@@ -118,11 +118,15 @@ class UnitOfWork:
             exc_tb: Traceback of the exception, or None.
         """
         if self._session is not None:
-            if exc_type is not None:
-                await self.rollback()
-            await self._session.close()
-            self._session = None
-            self._clear_repositories()
+            try:
+                if exc_type is not None:
+                    await self.rollback()
+            finally:
+                # Also when rollback raises (dead connection): an unclosed session keeps
+                # its pool slot.
+                session, self._session = self._session, None
+                self._clear_repositories()
+                await session.close()
 
     def _clear_repositories(self) -> None:
         """Clear all repository instances."""

@@ -1,7 +1,8 @@
 # daytrade-it
 
 토스·DART 뉴스를 LLM 으로 판정해 1주 지정가로 사고 15:00 에 청산하는 데이트레이딩 시스템과, 그 우위를 재는
-연구 레포. 2026-09-17 부터 실매매 진입 정지(`data/live_STOP`), 데몬은 `--paper` 로 판정·종이 장부만 쌓는다.
+연구 레포. 2026-09-17 부터 실매매 진입 정지(`data/live_STOP`). 그 뒤 `--paper` 로 판정·종이 장부만 쌓던 데몬은
+2026-12-11 부터 크론에서 꺼져 있다(토스가 뉴스 요청을 400 으로 막음 — `deploy/crontab.simnode` 의 PAUSED 줄).
 연구 결론("왕복 비용 36.7bp 를 넘는 우위 없음")과 닫힌 가설 목록은 `docs/research/README.md` — 연구 질문이면 먼저 읽는다.
 이 파일이 정본이고 `CLAUDE.md` 는 이 파일을 가리키는 심링크다.
 
@@ -12,7 +13,7 @@
   `application/trading/auto_trader.AutoTrader.enter` → `interfaces/mcp/tools.execute_trade`(킬스위치·밴드·DART 게이트·
   `RiskManager`) → `KiwoomBroker` 또는 `CorePaperBroker`. 장부는 `data/auto_trader[_paper]/<date>.jsonl`.
 - 라이브가 쓰는 코드: `application/{signals,news,trading,replay,research}`, `infrastructure/{brokers,external,persistence}`,
-  `tools.execute_trade`, `shared`. FastAPI·`gptq` CLI·`PaperBroker`·`dart_client`·`openai_client`
+  `tools.execute_trade`, `shared`. FastAPI·`gptq` CLI·`dart_client`·`openai_client`
   는 미국 시스템 유래 골격이다. `application/handlers/backtest.py` 는 nightly·MCP `backtest` 가 쓴다.
 - DART 는 라이브에서 폴링하지 않는다. scalp-it 의 `../scalp-it/data/dart.db` 를 진입 게이트로만 읽는다.
 - 알려진 결함·개선 목록은 `AUDIT_MASTER.md`. 계층 위반(application → interfaces 전역)은 설계 변경 없이 손대지 않는다.
@@ -20,9 +21,9 @@
 ## 런타임 체크아웃 — 여기서 작업하지 않는다
 
 - IMPORTANT: `~/git/daytrade-it` 는 크론이 도는 런타임이다. 08:45 `scripts/preopen_check.sh`, 08:55
-  `scripts/news_signal_daemon.sh`, 15:50 `scripts/eval/forward_gate.py`, 18:30 `kqc nightly` 가 이 디렉터리의
+  `scripts/news_signal_daemon.sh`(정지 중), 15:50 `scripts/eval/forward_gate.py`, 18:30 `kqc nightly` 가 이 디렉터리의
   코드와 `data/`(장부·판정·`live_STOP`)를 쓴다. 이 디렉터리는 main 에 두고, 브랜치를 바꾸거나 커밋하지 않는다.
-  작업은 워크트리에서: `git worktree add ~/git/.harness-wt/daytrade-it-<주제> -b <브랜치> origin/main` (훅이 checkout/switch 를 막는다).
+  작업은 워크트리에서 하고, base 는 `origin/develop` 이다(훅이 이 디렉터리의 checkout/switch 를 막는다).
 - 워크트리는 `.venv` 를 따로 만든다(`uv sync --extra dev`). main 의 `.venv` 를 심링크하면 editable install 이
   워크트리 `src` 를 가리켜 런타임 데몬이 워크트리 코드로 돈다.
 - `~/git/daytrade-it-rlnews`(3c409b6, detached)도 런타임이다. 16:30 크론 `scripts/eval/pipeline/collect_toss_daily.sh`
@@ -30,9 +31,16 @@
 - 크론은 `deploy/crontab.simnode` 를 고쳐 커밋한다. `crontab -e` 로 고친 건 07:50 cron-install 이 이 체크아웃의 그 파일로
   덮는다(위 rlnews 16:30 줄만 레포 밖 비관리 줄). 07:50 pull-all 은 현재 브랜치의 업스트림만 당기므로 main 이 아니면 배포가 멈춘다.
 - 장중에 크론 데몬과 같은 모드의 poller 를 손으로 띄우지 않는다. 모드별 lock(`data/auto_trader/poller.lock`,
-  `--paper` 는 `data/auto_trader_paper/poller.lock`)을 먼저 잡으면 크론 데몬이 그날 내내 쉰다(청산 포함). 지금 데몬은
-  `--paper` 다. `--paper` 실행도 판정마다 데몬과 같은 Anthropic 크레딧을 쓴다.
+  `--paper` 는 `data/auto_trader_paper/poller.lock`)을 먼저 잡으면 크론 데몬이 그날 내내 쉰다(청산 포함).
+  데몬 실행줄은 `--paper` 다. `--paper` 실행도 판정마다 데몬과 같은 Anthropic 크레딧을 쓴다.
 - `pkill -f <패턴>` 금지 — simnode 의 다른 에이전트와 ssh 셸까지 죽인다(크론의 15:40 pkill 만 예외).
+
+## 브랜치 (git flow)
+
+- 작업 PR(`feat/`, `fix/`, `docs/`, `chore/`, `research/`)은 `develop` 으로 보내고 squash 병합한다.
+- `main` 은 `release/x.y.z`(merge commit 뒤 태그 `vx.y.z`)와 `hotfix/`(뒤에 `main` 을 `develop` 으로 되병합)만 받는다.
+- 두 브랜치 모두 ruleset 으로 보호된다("main via PR", "develop via PR", strict 상태 검사). 직접 push 는 거부된다.
+- 런타임 체크아웃은 `main` 을 당기므로 `develop` 병합만으로는 크론에 배포되지 않는다.
 
 ## 실매매 안전
 
@@ -52,8 +60,7 @@ uv run ruff check src tests && uv run ruff format --check src tests
 uv run mypy src            # application·infrastructure·interfaces 는 pyproject 에서 ignore_errors
 ```
 
-- `tests/e2e/` 는 떠 있는 API 서버가 있어야 한다. 없으면 31건이 ConnectError 로 실패하니 판정에 쓰지 않는다
-  (README 의 "40 pre-existing failures" 는 낡은 설명).
+- `tests/e2e/` 는 떠 있는 API 서버가 있어야 한다. 없으면 ConnectError 로 실패하니 판정에 쓰지 않는다.
 - pre-commit 은 전역 git 훅이 `uvx pre-commit` 으로 돌린다. detect-secrets 가 DSN 모양 주석을 잡으면 그 줄 끝에
   `# pragma: allowlist secret` 을 붙인다(30846f7).
 - 백테스트·리플레이는 simnode 에서만 돈다(`krx_quant_core.runtime.host` 가드).
@@ -89,8 +96,7 @@ uv run mypy src            # application·infrastructure·interfaces 는 pyproje
 - 프롬프트 캐싱 의무 — 고정 지시문은 `cache_control` 붙은 `system` 으로, 건마다 다른 부분(기사·종목·이력)만 user 로. 지시문을 기사 뒤에 두지 않는다. 걸렸는지는 `usage.cache_read_input_tokens` 로 확인(5.5 최소 접두 512토큰).
   - 알려진 예외(#24): 데몬이 쓰는 운영 v2 프롬프트(`build_prompt`)는 이 규칙을 어긴다 — system 이 약 200자라 512토큰에
     못 미치고 필드 정의가 user 의 기사 뒤에 있어 캐시가 걸리지 않는다. v2 는 측정·운영된 판이라 그 자리에서 고치지 않는다.
-    규칙을 지키는 `build_prompt_v5` 가 사전등록(`docs/research/frozen/2026-12-08-prompt-v5-prereg.json`, 정정 `-amend1`)대로 평가·채택되고
-    amend1 `live_switch`(replay_parity --paper·종이 데몬 스모크·전진 게이트 amend)와 사용자 승인을 거쳐 데몬이 v5 로 바뀔 때까지 이 예외가 유지된다. 새 판정 코드는 v2 를 본뜨지 않는다.
+    규칙을 지키는 `build_prompt_v5` 는 평가에서 기각됐다(2026-12-10, `docs/research/README.md`). 새 버전을 사전등록·재평가해 채택할 때까지 이 예외가 유지된다. 새 판정 코드는 v2 를 본뜨지 않는다.
 - Batch API 의무 — 재판정·프롬프트 평가(`scripts/eval/eval_news_prompts.py`)·새 판정기를 동기 `messages.create` 루프로 만들지 않는다.
   공용 헬퍼는 `infrastructure/external/anthropic_batch.run_message_batch`(같은 `request_payload`, 배치 원장으로 재실행 이어받기, create 재시도 없음).
   장중 데몬처럼 지연이 문제면 먼저 묻는다.
@@ -102,7 +108,7 @@ uv run mypy src            # application·infrastructure·interfaces 는 pyproje
 1. 사전등록 `docs/research/frozen/<날짜>-<주제>-prereg.json` 을 결과 전에 커밋한다: `research(prereg): … — 결과 전 고정`.
 2. 측정기 `scripts/eval/<주제>.py` + `tests/unit/scripts/test_<주제>.py` 커밋: `feat(eval): … (결과 전 커밋)`.
 3. 실행 → `docs/research/<날짜>-<주제>.md` 와 `docs/research/README.md` 색인에 한 줄을 추가한다.
-4. `research/<주제>` 브랜치를 main 에 `--no-ff` 로 병합한다: `Merge research/<주제> — 연구 스크립트·문서만(새 파일), 실매매 코드 무변경`.
+4. `research/<주제>` 브랜치를 `develop` 으로 PR 한다. 연구 스크립트·문서만(새 파일) 담고 실매매 코드는 바꾸지 않는다.
 
 - frozen 의 기존 파일은 고치지 않는다(훅이 막는다, 새 파일은 허용). 구현 버그 정정은 새 파일 `<원본>-amendN.json` 에
   `amends`·`bug`·`invalid_run_seen`(버그 상태 결과를 봤는지)·`verdict_rule` 을 적는다.

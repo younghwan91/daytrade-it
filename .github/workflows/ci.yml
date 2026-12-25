@@ -144,14 +144,30 @@ jobs:
           GPTQ_DATABASE_URL: "postgresql+asyncpg://gptquant:gptquant@localhost:5432/gptquant"
           GPTQ_REDIS_URL: redis://localhost:6379/0
           GPTQ_OPENAI_API_KEY: test_key
-        run: uv run pytest tests/unit/ -v --cov=src/daytrade_it --cov-report=xml
+        run: uv run pytest tests/unit/ -v --cov=src/daytrade_it
 
-      - name: Upload coverage
-        uses: codecov/codecov-action@v7
+  # simnode 의 크론은 3.13 가상환경에서 돈다. "Unit Tests" 는 ruleset 의 필수 검사 이름이라
+  # 매트릭스로 바꾸지 않고(이름이 바뀐다) 따로 돌리며, Build 가 결과를 확인한다.
+  unit-test-runtime:
+    name: Unit Tests (runtime Python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
         with:
-          files: ./coverage.xml
-          flags: unit
-          fail_ci_if_error: false
+          persist-credentials: false
+
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked --extra dev
+
+      - name: Run unit tests
+        run: uv run pytest tests/unit/ -q --no-cov
 
   integration-test:
     name: Integration Tests
@@ -172,16 +188,6 @@ jobs:
           --health-timeout 5s
           --health-retries 5
 
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
     steps:
       - uses: actions/checkout@v7
         with:
@@ -196,26 +202,33 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --extra dev
 
+      # 모델과 마이그레이션이 어긋나면 `alembic check` 가 실패한다.
+      - name: Apply and check migrations
+        env:
+          GPTQ_DATABASE_URL: postgresql+asyncpg://gptquant:gptquant@localhost:5432/gptquant_test
+        run: uv run alembic upgrade head && uv run alembic check
+
       - name: Run integration tests
         env:
           GPTQ_DATABASE_URL: postgresql+asyncpg://gptquant:gptquant@localhost:5432/gptquant_test
           GPTQ_REDIS_URL: redis://localhost:6379/0
           GPTQ_OPENAI_API_KEY: test_key
-        run: uv run pytest tests/integration/ -v --cov=src/daytrade_it --cov-report=xml
-
-      - name: Upload coverage
-        uses: codecov/codecov-action@v7
-        with:
-          files: ./coverage.xml
-          flags: integration
-          fail_ci_if_error: false
+        run: uv run pytest tests/integration/ -v --no-cov
 
   build:
     name: Build
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [actionlint, pre-commit, lint, type-check, unit-test, integration-test]
+    needs: [actionlint, pre-commit, lint, type-check, unit-test, unit-test-runtime, integration-test]
+    # 앞 작업이 실패하면 건너뛰지 말고 실패해야 한다. GitHub 은 건너뛴 필수 검사를 통과로 본다.
+    if: ${{ !cancelled() }}
     steps:
+      - name: Require every earlier job to have passed
+        run: |
+          for result in ${{ join(needs.*.result, ' ') }}; do
+            [ "$result" = success ] || { echo "::error::earlier job: $result"; exit 1; }
+          done
+
       - uses: actions/checkout@v7
         with:
           persist-credentials: false

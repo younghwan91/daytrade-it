@@ -33,6 +33,8 @@ from daytrade_it.interfaces.mcp.tools import BacktestResult
 
 TICKERS = ["005930", "000660", "035420", "005380", "051910"]
 SESSIONS = 20
+#: Longest gap to the latest daily bar; KRX holidays plus weekends stay within it.
+MAX_BAR_AGE_DAYS = 11
 STRATEGY = "news_momentum"
 INITIAL_CAPITAL = Decimal("10000000")
 
@@ -66,6 +68,8 @@ async def run_smoke(handler: BacktestHandler, db: Any, *, today: dt.date) -> dic
     days = sorted({b.date for b in bars if b.date <= today})[-SESSIONS:]
     if not days:
         raise SystemExit(f"no daily bars for {TICKERS[0]} up to {today}")
+    if (today - days[-1]).days > MAX_BAR_AGE_DAYS:
+        raise SystemExit(f"daily bars for {TICKERS[0]} stop at {days[-1]} (today {today})")
     result = await handler.handle(
         BacktestCommand(
             tickers=TICKERS,
@@ -75,6 +79,9 @@ async def run_smoke(handler: BacktestHandler, db: Any, *, today: dt.date) -> dic
             strategy=STRATEGY,
         )
     )
+    if not result.equity_curve:
+        # Every row was dropped (no regular-session minute bars): 0 trades would look like a pass.
+        raise SystemExit(f"no usable bars between {days[0]} and {days[-1]}")
     m = result.metrics
     response = BacktestResult(
         strategy=STRATEGY,

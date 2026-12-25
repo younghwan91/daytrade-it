@@ -11,11 +11,12 @@
   `scripts/news_signal_daemon.sh` → `scripts/news_signal_poller.py`(`:72` 에서 `src` 를 `sys.path` 에 넣는다).
 - 실제로 이 경로가 쓰는 코드는 `application/{signals,news,trading}`, `infrastructure/{brokers,external,persistence}`,
   `interfaces/mcp/tools.py::execute_trade`, `shared/{killswitch,config,logging}` 뿐이다.
-- 나머지(FastAPI 라우터, `gptq` CLI, MCP stdio 서버, `PaperBroker`, `dart_client`·`openai_client`·`prompts`,
+- 나머지(FastAPI 라우터, `gptq` CLI, MCP stdio 서버, `dart_client`·`openai_client`·`prompts`,
   `infrastructure/persistence` 의 `trading_signals` 밖 테이블)는 미국 시스템 `gpt-quant-v2` 에서 물려받은 골격이고
   라이브 호출자가 없다. websocket·Redis messaging·ML·CQRS 골격과 Polygon·Tiingo 클라이언트는 #14 에서 지웠다.
   예외: `application/handlers/backtest.py` 는 MCP `backtest` 도구와 18:30 nightly 가 쓴다.
-- 데몬은 지금 `--execute --paper` 로 돈다(`scripts/news_signal_daemon.sh:101`). 종이 모드는 gptquant DB 에 쓰지 않는다
+- 데몬 실행줄은 `--execute --paper` 다(`scripts/news_signal_daemon.sh:101`). 2026-12-11 부터 크론에서 꺼져 있다(토스가
+  뉴스 요청을 400 으로 막음). 아래 흐름은 데몬이 켜져 있을 때 기준이다. 종이 모드는 gptquant DB 에 쓰지 않는다
   (`scripts/news_signal_poller.py:490-493`).
 
 ## 1. 런타임 데이터 흐름 (평일, KST)
@@ -27,7 +28,7 @@
          └─ news_signal_poller.py --stop-at 15:20 --exits-until 15:30 --execute --paper
               입력        Toss 뉴스(krx_news_client.TossScraper) ─ 20초 간격
               ↓ 필터      stale·종목마스터 → JudgmentLog 중복 → mention_prefilter → trading_signals/메모리 중복
-              ↓ 판정      AnthropicClient.score_article (claude-haiku-5-5, system 캐싱, thinking off)
+              ↓ 판정      AnthropicClient.score_article (claude-haiku-5-5, thinking off)
               ↓ 후보      build_entry_candidate → SignalGenerator + no-chase(전일 정규장 종가, +3% 초과 거절)
               ↓ 진입      rank_batch → AutoTrader.enter → execute_trade(킬스위치·밴드·DART 게이트·RiskManager) → 1주 지정가
               ↓ 관리      30초 tick: 체결 폴링, 5분 TTL 취소, VWAP 이탈 조기청산
@@ -44,7 +45,7 @@
 
 | 단계 | 위치 | 내용 |
 |---|---|---|
-| 프리오픈 | `scripts/preopen_check.sh` | 읽기 전용. 자격증명과 `live_STOP`·`--paper` 정합(`:57-68`), `tools._LIVE_TRADE_QUANTITY==1`·밴드·킬스위치 경로 정적 확인(`:89-97`), 전체 pytest 와 실패 31건 기준선(`:109-123`), 키움 실조회(`:127-157`), 보유 대조(보고만), Anthropic 키·kr_quant·gptquant 쓰기 가능 확인(`:240-275`), `dart.db` 신선도(`:284-300`) |
+| 프리오픈 | `scripts/preopen_check.sh` | 읽기 전용. 자격증명과 `live_STOP`·`--paper` 정합(`:57-68`), `tools._LIVE_TRADE_QUANTITY==1`·밴드·킬스위치 경로 정적 확인(`:89-97`), 단위·통합 pytest(실패 불허), 키움 실조회(`:127-157`), 보유 대조(보고만), Anthropic 키·kr_quant·gptquant 쓰기 가능 확인(`:240-275`), `dart.db` 신선도(`:284-300`) |
 | 기동 | `scripts/news_signal_daemon.sh:24-105` | `flock` → `../quant-airflow/.env` 의 키움·Anthropic 키, `./.env` 의 `GPTQ_DATABASE_URL`, `KR_QUANT_DB` 를 `GPTQ_QUANT_AIRFLOW_DB_*` 로 분해 → `GPTQ_KIWOOM_IS_MOCK=false`, `DAYTRADE_NEWS_PREFILTER=1`, Toss 간격 20초 |
 | 락 | `news_signal_poller.py:577-604` | `main` → `parse_args`(`--paper` 와 `--confirm-real` 동시 사용 거부) → `run` 이 core `InstanceLock` 획득(`data/auto_trader_paper/poller.lock` 또는 `data/auto_trader/poller.lock`) → `_run_locked` |
 | 클라이언트 | `news_signal_poller.py:659-721` | `DatabaseManager(GPTQ_DATABASE_URL)`, `KiwoomAPI` → `KiwoomBroker.connect`, `QuantAirflowDBClient(statement_timeout_s=30)`, `SignalGenerator(min_confidence=0)`, 종목마스터·전일 세션 확인, `log_no_chase_basis`, 09:00:30 까지 대기 |
@@ -72,7 +73,7 @@
 | `application/replay` | `day_replay`(SimBroker 위에서 라이브 루프를 시간 이동 재생), `events`, `prev_close` | 연구 |
 | `application/research` | `forward_gate`(G1–G7 순수 함수) | 15:50 크론 |
 | `application/handlers` | `backtest`(core `run_replay`) | MCP `backtest`·nightly |
-| `infrastructure/brokers` | `BrokerInterface`+DTO(`base.py`), `KiwoomBroker`, `CorePaperBroker`, `SimBroker`(리플레이), `PaperBroker`(레거시), `factory` | 예 |
+| `infrastructure/brokers` | `BrokerInterface`+DTO(`base.py`), `KiwoomBroker`, `CorePaperBroker`, `SimBroker`(리플레이) | 예 |
 | `infrastructure/external` | `anthropic_client`, `toss_news_client`, `quant_airflow_db_client`, `dart_disclosure_db`(재수출); 연구용 `anthropic_batch`(Message Batches 제출·폴링·원장); 레거시 `dart_client`·`openai_client`·`prompts` | 앞 4개 |
 | `infrastructure/persistence` | SQLAlchemy async 모델(5 테이블), 저장소, `UnitOfWork`, `DatabaseManager` | `trading_signals` 만 |
 | `interfaces/mcp` | `tools.py`(도구 12개, `execute_trade` 가 라이브 주문 게이트), `mcp_server.py`(JSON-RPC stdio) | `execute_trade` 만 |
@@ -223,7 +224,7 @@ scripts/eval/replay_parity.main (require_backtest_host: simnode 전용)
 | `KQC_RUNS_ROOT` | krx-quant-core | 실행 장부 루트 | 선택 |
 | `E2E_BASE_URL` | `tests/e2e` | e2e 대상 | 선택 |
 
-pydantic-settings(`shared/config/settings.py`, 루트 `Settings` 가 `.env` 를 읽고 중첩 구분자는 `__`):
+pydantic-settings(`shared/config/settings.py`, 아래 변수는 프로세스 환경에서만 읽는다. `.env` 는 셸에서 먼저 불러와야 한다):
 
 | 접두사 | 필드 (기본값) |
 |---|---|
@@ -231,8 +232,7 @@ pydantic-settings(`shared/config/settings.py`, 루트 `Settings` 가 `.env` 를 
 | `GPTQ_REDIS_` | `URL`, `MAX_CONNECTIONS`(10), `SOCKET_TIMEOUT`(5), `SOCKET_CONNECT_TIMEOUT`(5) |
 | `GPTQ_KRX_NEWS_` | `DART_API_KEY`, `TOSS_POLL_INTERVAL_SECONDS`(180), `DART_POLL_INTERVAL_SECONDS`(300), `TOSS_FAILURE_THRESHOLD`(3), `CIRCUIT_RESET_SECONDS`(600) |
 | `GPTQ_QUANT_AIRFLOW_DB_` | `HOST`, `PORT`(5432), `DBNAME`(kr_quant), `USER`(kr_quant), `PASSWORD`, `CONNECT_TIMEOUT`(5) |
-| `GPTQ_TRADING_` | `WINDOW_START`(09:00), `WINDOW_END`(15:30), `MAX_POSITION_SIZE`, `MIN_RISK_REWARD`, `MAX_DAILY_LOSS`, `POSITION_RISK_PERCENT`, `MIN_SIGNAL_CONFIDENCE`, `MIN_SENTIMENT_SCORE` — 라이브 사용처 없음 |
-| `GPTQ_` (broker) | `BROKER_TYPE`(paper), `KIWOOM_APP_KEY`, `KIWOOM_APP_SECRET`, `KIWOOM_ACCOUNT_NO`, `KIWOOM_IS_MOCK`(true); 레거시 `ALPACA_*` |
+| `GPTQ_KIWOOM_` | `IS_MOCK`(true) — poller 는 `runtime_env.py` 로 읽는다 |
 | `GPTQ_OPENAI_` | 레거시 `API_KEY`, `MODEL`, `TEMPERATURE`, `MAX_TOKENS`, `TIMEOUT` |
 | `GPTQ_` (server·log·ML·security·root) | `HOST`, `PORT`, `WORKERS`, `DEBUG`, `RELOAD`; `LOG_LEVEL`, `LOG_FORMAT`, `LOG_FILE`; `MLFLOW_TRACKING_URI`, `MODEL_REGISTRY_PATH`; `SECRET_KEY`, `CORS_ORIGINS`, `ALLOWED_HOSTS`; `ENV`, `APP_NAME` | <!-- pragma: allowlist secret -->
 
@@ -243,9 +243,9 @@ pydantic-settings(`shared/config/settings.py`, 루트 `Settings` 가 `.env` 를 
 
 | 패키지 | 핀 | 쓰는 곳 |
 |---|---|---|
-| `krx-quant-core` | `==0.7.0` | 비용·호가·리스크 게이트·세션 경계·킬스위치·호스트 가드·`InstanceLock`·종이 체결·`run_replay`·`kqc nightly` |
-| `kiwoom-client` | `>=0.4.0` | `kiwoom_broker.py`, `brokers/factory.py`, poller, preopen |
-| `krx-news-client` | `>=0.4.0` | `toss_news_client.py`, `dart_client.py` |
+| `krx-quant-core` | `pyproject.toml` 에 정확한 버전 고정 | 비용·호가·리스크 게이트·세션 경계·킬스위치·호스트 가드·`InstanceLock`·종이 체결·`run_replay`·`kqc nightly` |
+| `kiwoom-client` | `>=0.4.0` | `kiwoom_broker.py`, poller, preopen |
+| `krx-news-client` | `>=0.7.0` | `toss_news_client.py`, `dart_client.py` |
 | `httpx` | | Anthropic 판정, Toss 본문, 레거시 클라이언트 |
 | `psycopg2-binary` | | `quant_airflow_db_client`, 평가 스크립트 |
 | `sqlalchemy[asyncio]`, `asyncpg`, `alembic` | | `infrastructure/persistence`, poller |
@@ -254,13 +254,9 @@ pydantic-settings(`shared/config/settings.py`, 루트 `Settings` 가 `.env` 를 
 | `scipy`, `pyarrow`, `pandas`, `numpy` | | 평가·연구 스크립트 (`eval_news_prompts.py` 의 spearmanr, `build_hourly_dataset.py` 의 parquet) |
 | `fastapi`, `uvicorn`, `typer`, `redis`, `tenacity` | | 골격·레거시 (라이브 경로 아님). import 가 없던 `xgboost`·`scikit-learn`·`mlflow`·`optuna`·`polygon-api-client`·`aiohttp`·`orjson`·`websockets`·`hypothesis`·`testcontainers` 는 #14 에서 뺐다 |
 
-## 7. 문서와 코드가 어긋난 곳
+## 7. 알고 있어야 할 예외
 
-- `docs/guide.md:22` 는 모든 주문이 `RiskManager.validate_trade()` 를 거친다고 쓰지만, 청산(`auto_trader.py:981`)과 불타기(`:832`)는 `broker.place_order` 를 직접 부른다.
-- 데몬 헤더·크론 주석은 "동시 2종목"이지만 `TradingLimits.max_open_positions` 는 5다(`auto_trader.py:101`).
-- poller 독스트링(`:41`)은 종이 모드가 크론에 없다고 하지만 크론은 `--paper` 로 돈다.
-- `docs/mcp/README.md` 는 `gpt_quant_v2.*` 경로와 도구 10개를 적는다. 코드는 12개(`close_position`, `get_trade_history` 누락).
-- CLAUDE.md 는 뉴스 원천을 "토스·DART" 라 하지만 라이브 poller 는 Toss 만 폴링한다. DART 는 `dart.db` 진입 게이트로만 들어온다.
-- `application/research/forward_gate.py:31` 의 `ROUND_TRIP_TOLL_BP = 36.7` 은 리터럴이다(사전등록된 게이트 상수라 의도일 수 있다).
-- `.env.example` 은 미국 시스템 시절 값(OpenAI·Alpaca·Eastern Time)이 남아 있고, `GPTQ_MAX_DAILY_LOSS` 등 6개는 `TRADING_` 접두사가 빠져 설정에 반영되지 않는다. `ANTHROPIC_API_KEY`·`KR_QUANT_DB`·`KIWOOM_APP_KEY`·`DAYTRADE_NEWS_*` 는 없다.
-- `tools._KILL_SWITCH_PATH` 기본값은 여전히 작업 디렉터리 기준(`data/live_STOP`)이다. poller 는 실행 시 레포 루트 기준 절대경로로 덮어쓰지만(#12, A-01), MCP 서버를 다른 디렉터리에서 띄우면 기본값이 쓰인다.
+- 뉴스 원천은 Toss 뿐이다. DART 는 폴링하지 않고 `dart.db` 진입 게이트로만 들어온다.
+- `application/research/forward_gate.py` 의 `ROUND_TRIP_TOLL_BP = 36.7` 은 사전등록된 게이트 상수라 리터럴로 둔다.
+- `tools._KILL_SWITCH_PATH` 기본값은 작업 디렉터리 기준(`data/live_STOP`)이다. poller 는 실행 시 레포 루트 기준 절대경로로
+  덮어쓴다(A-01).

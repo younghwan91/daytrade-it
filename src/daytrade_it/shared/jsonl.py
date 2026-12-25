@@ -119,19 +119,34 @@ def read_jsonl(path: Path, *, required_keys: tuple[str, ...] = ()) -> JsonlRead:
 def append_jsonl_line(path: Path, line: str) -> None:
     """Append one serialized row, ending a truncated last line first.
 
-    The row and its newline go out in one ``write`` as before; when the file's last byte is
-    not a newline (a crash cut the previous row), a newline is written in front so the
-    broken row stays alone on its line and the new row stays readable.
+    When the file's last byte is not a newline (a crash cut the previous row), a newline is
+    written in front so the broken row stays alone on its line and the new row stays readable.
+
+    A write that fails partway is taken back: a caller that retries the row would otherwise
+    leave the fragment as an unreadable line, which suspends exits after a restart.
 
     Args:
         path: File to append to; created if missing (its directory must exist).
-        line: One JSON object serialized without the trailing newline.
+        line: One JSON object serialized without the trailing newline. A lone surrogate
+            (undecodable bytes in a broker message) is written as its JSON escape.
+
+    Raises:
+        OSError: If the row could not be written whole.
     """
-    data = line.encode("utf-8") + _NEWLINE
-    with path.open("a+b") as f:
+    data = line.encode("utf-8", "backslashreplace") + _NEWLINE
+    # Unbuffered: a buffered file would try the failed bytes again when it is closed.
+    with path.open("a+b", buffering=0) as f:
         size = f.seek(0, os.SEEK_END)
         if size:
             f.seek(size - 1)
             if f.read(1) != _NEWLINE:
                 data = _NEWLINE + data
-        f.write(data)
+        written = 0
+        try:
+            while written < len(data):
+                written += f.write(data[written:])
+        except OSError:
+            # Only our own bytes: leave the file alone if something else was appended.
+            if written and f.seek(0, os.SEEK_END) == size + written:
+                f.truncate(size)
+            raise

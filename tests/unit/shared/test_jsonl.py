@@ -1,6 +1,11 @@
 """shared.jsonl: skip unreadable JSONL lines, never glue a new row onto a truncated one (#19)."""
 
+import json
+import resource
+import signal
 from pathlib import Path
+
+import pytest
 
 from daytrade_it.shared.jsonl import append_jsonl_line, read_jsonl
 
@@ -68,3 +73,30 @@ def test_append_after_complete_row_without_newline_keeps_both_rows(tmp_path: Pat
     read = read_jsonl(path)
     assert [r["event"] for r in read.rows] == ["a", "b"]
     assert read.bad_lines == []
+
+
+def test_failed_partial_write_leaves_no_fragment(tmp_path: Path) -> None:
+    """A retried row left its first half behind as an unreadable line."""
+    path = tmp_path / "ledger.jsonl"
+    append_jsonl_line(path, '{"a": 1}')
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    previous = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    try:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (path.stat().st_size + 5, hard))
+        with pytest.raises(OSError):
+            append_jsonl_line(path, '{"b": 2, "c": 3}')
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, previous)
+    append_jsonl_line(path, '{"b": 2, "c": 3}')
+    read = read_jsonl(path)
+    assert (read.bad_lines, read.rows) == (
+        [],
+        [{"a": 1}, {"b": 2, "c": 3}],
+    )
+
+
+def test_undecodable_text_is_written_as_a_json_escape(tmp_path: Path) -> None:
+    path = tmp_path / "ledger.jsonl"
+    append_jsonl_line(path, json.dumps({"error": "x\udc80"}, ensure_ascii=False))
+    assert read_jsonl(path).numbered_rows == [(1, {"error": "x\udc80"})]

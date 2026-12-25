@@ -431,55 +431,6 @@ def trade_create_request_factory() -> callable:
 
 
 # ============================================================================
-# Backtest Fixtures
-# ============================================================================
-
-
-@pytest.fixture
-def backtest_config() -> dict[str, Any]:
-    """Default backtest configuration for E2E tests."""
-    return {
-        "start_date": "2024-01-01",
-        "end_date": "2024-01-31",
-        "initial_capital": "100000.00",
-        "tickers": ["AAPL", "MSFT", "GOOGL"],
-        "strategy": {
-            "type": "news_sentiment",
-            "parameters": {
-                "min_confidence": 0.7,
-                "position_size_pct": 0.1,
-                "max_positions": 5,
-                "stop_loss_pct": 0.05,
-                "take_profit_pct": 0.10,
-            },
-        },
-        "benchmark": "SPY",
-    }
-
-
-@pytest.fixture
-def expected_backtest_metrics() -> dict[str, Any]:
-    """Expected structure of backtest results metrics."""
-    return {
-        "total_return": float,
-        "total_return_pct": float,
-        "sharpe_ratio": (float, type(None)),
-        "sortino_ratio": (float, type(None)),
-        "max_drawdown": (float, type(None)),
-        "max_drawdown_pct": (float, type(None)),
-        "win_rate": (float, type(None)),
-        "profit_factor": (float, type(None)),
-        "total_trades": int,
-        "winning_trades": int,
-        "losing_trades": int,
-        "avg_trade_duration": (float, type(None)),
-        "benchmark_return": (float, type(None)),
-        "alpha": (float, type(None)),
-        "beta": (float, type(None)),
-    }
-
-
-# ============================================================================
 # Skip Markers
 # ============================================================================
 
