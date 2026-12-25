@@ -152,7 +152,7 @@ Skeleton inherited from an earlier US-stock system. The news daemon does not use
 **No authentication:** every request runs as a mock user, and no endpoint reaches a broker.
 Trade, close and delete requests answer 404, and created signals are not stored.
 """,
-        version="0.1.0",
+        version="0.2.0",
         docs_url="/docs",
         redoc_url="/redoc",
         openapi_url="/openapi.json",
@@ -225,7 +225,7 @@ Trade, close and delete requests answer 404, and created signals are not stored.
 
         return HealthResponse(
             status="healthy",
-            version="0.1.0",
+            version="0.2.0",
             timestamp=datetime.now(UTC),
             database=db_status,
             redis=redis_status,
