@@ -2,8 +2,10 @@
 
 import datetime as dt
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
+import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
@@ -1053,56 +1055,108 @@ def test_kill_switch_stops_polling_but_exits_stay_managed(
     assert running.polls == 3
 
 
-@pytest.mark.parametrize(("same_article", "stopped"), [(True, False), (False, True)])
-async def test_one_article_cannot_stop_trading_with_unparseable_answers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, same_article: bool, stopped: bool
+async def _judge_pairs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reply: Callable[[httpx.Request], httpx.Response],
+    *,
+    pairs: int,
+    same_article: bool,
 ) -> None:
-    """A headline that talks the model out of JSON fails every ticker tagged on it."""
+    """Judge `pairs` pairs through the real client; only its HTTP transport is fake."""
     from uuid import uuid4
 
     import news_signal_poller as p
 
     from daytrade_it.domain.entities.news import NewsArticle
     from daytrade_it.domain.value_objects import Ticker
-    from daytrade_it.infrastructure.external.anthropic_client import SchemaError
+    from daytrade_it.infrastructure.external.anthropic_client import AnthropicClient
     from daytrade_it.infrastructure.external.quant_airflow_db_client import StockInfo
 
     monkeypatch.setattr(p, "_scoring_failures", 0)
     monkeypatch.setattr(p, "_schema_failed_article", None)
 
-    class _Prose:
-        async def score_article(self, **_: object) -> None:
-            raise SchemaError("No JSON object in response")
+    async def no_sleep(_seconds: float) -> None: ...
 
-    codes = [f"{n:06d}" for n in range(1, p.SCORING_FAILURE_LIMIT + 1)]
+    claude = AnthropicClient(api_key="test-key", sleep=no_sleep)
+    await claude.close()
+    claude._client = httpx.AsyncClient(transport=httpx.MockTransport(reply))
+
+    tickers = [Ticker(value=f"{n:06d}") for n in range(1, pairs + 1)]
     shared = uuid4()
-    for code in codes:
-        ticker = Ticker(value=code)
-        article = NewsArticle(
-            id=shared if same_article else uuid4(),
-            title="공급계약",
-            content="본문",
-            source="toss",
-            url="https://example.invalid/1",
-            published_at=dt.datetime.now(dt.UTC),
-            tickers=[ticker],
-        )
-        await p.process_pair(
-            article,
-            ticker,
-            StockInfo(code=code, name=code),
-            claude=_Prose(),
-            broker=object(),
-            db_client=object(),
-            gen=object(),
-            db=object(),
-            expires_at=dt.datetime.now(dt.UTC),
-            trader=None,
-            judgments=JudgmentLog(tmp_path, dt.date(2026, 9, 17)),
-            full_body_text=None,
-            paper_seen=set(),
-        )
-    assert p.PAPER_KILL_SWITCH_PATH.exists() is stopped
+    async with claude:
+        for ticker in tickers:
+            article = NewsArticle(
+                id=shared if same_article else uuid4(),
+                title="공급계약",
+                content="본문",
+                source="toss",
+                url="https://example.invalid/1",
+                published_at=dt.datetime.now(dt.UTC),
+                tickers=tickers if same_article else [ticker],
+            )
+            await p.process_pair(
+                article,
+                ticker,
+                StockInfo(code=ticker.value, name=ticker.value),
+                claude=claude,
+                broker=object(),
+                db_client=object(),
+                gen=object(),
+                db=object(),
+                expires_at=dt.datetime.now(dt.UTC),
+                trader=None,
+                judgments=JudgmentLog(tmp_path, dt.date(2026, 9, 17)),
+                full_body_text=None,
+                paper_seen=set(),
+            )
+
+
+@pytest.mark.parametrize("text", ["I cannot answer that.", '{"subject": "headline"}'])
+@pytest.mark.parametrize("same_article", [True, False])
+async def test_one_article_cannot_stop_trading_with_unparseable_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, same_article: bool, text: str
+) -> None:
+    """A headline that talks the model out of the schema fails every ticker tagged on it.
+
+    Uses the real client: a stub raising `SchemaError` hid that `score_article` never
+    lets that type out, so the once-per-article rule did not run in production.
+    """
+    import news_signal_poller as p
+
+    def reply(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"content": [{"type": "text", "text": text}]})
+
+    pairs = p.SCORING_FAILURE_LIMIT + 1
+    await _judge_pairs(tmp_path, monkeypatch, reply, pairs=pairs, same_article=same_article)
+    assert p._scoring_failures == (1 if same_article else pairs)
+    assert p.PAPER_KILL_SWITCH_PATH.exists() is not same_article
+
+
+@pytest.mark.parametrize("failure", [401, 429, 500, 529, "network", "timeout", "not json"])
+async def test_api_outage_on_one_article_still_stops_trading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: int | str
+) -> None:
+    """An outage is not the article's fault: every pair counts, even within one article."""
+    import news_signal_poller as p
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        if failure == "network":
+            raise httpx.ConnectError("refused", request=request)
+        if failure == "timeout":
+            raise httpx.ReadTimeout("timed out", request=request)
+        if failure == "not json":
+            return httpx.Response(200, content=b"<html>gateway</html>")
+        return httpx.Response(int(failure), json={"type": "error"})
+
+    limit = p.SCORING_FAILURE_LIMIT
+    await _judge_pairs(tmp_path, monkeypatch, reply, pairs=limit - 1, same_article=True)
+    assert p._scoring_failures == limit - 1
+    assert not p.PAPER_KILL_SWITCH_PATH.exists()
+
+    await _judge_pairs(tmp_path, monkeypatch, reply, pairs=limit, same_article=True)
+    assert p._scoring_failures == limit
+    assert p.PAPER_KILL_SWITCH_PATH.exists()
 
 
 def test_replay_repeats_the_live_session_times_and_cap() -> None:
