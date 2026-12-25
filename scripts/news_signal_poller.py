@@ -93,7 +93,7 @@ from daytrade_it.infrastructure.brokers.kiwoom_broker import KiwoomBroker
 from daytrade_it.infrastructure.external.anthropic_client import (
     AnthropicClient,
     ArticleFeatures,
-    SchemaError,
+    ArticleSchemaError,
 )
 from daytrade_it.infrastructure.external.quant_airflow_db_client import (
     QuantAirflowDBClient,
@@ -293,7 +293,7 @@ SCORING_FAILURE_LIMIT = 10
 
 _scoring_failures = 0
 
-#: 마지막으로 형식 오류(`SchemaError`)를 낸 기사. 한 기사는 최대 11쌍을 판정하므로, 모델이 JSON 을
+#: 마지막으로 형식 오류(`ArticleSchemaError`)를 낸 기사. 한 기사는 최대 11쌍을 판정하므로, 모델이 JSON 을
 #: 안 내게 만드는 기사 하나가 쌍마다 세어져 혼자 한도를 채울 수 있었다. 기사당 한 번만 센다.
 _schema_failed_article: UUID | None = None
 
@@ -487,8 +487,9 @@ async def process_pair(
         )
     except Exception as exc:
         global _schema_failed_article, _scoring_failures
-        repeated = isinstance(exc, SchemaError) and article.id == _schema_failed_article
-        if isinstance(exc, SchemaError):
+        schema_failed = isinstance(exc, ArticleSchemaError)
+        repeated = schema_failed and article.id == _schema_failed_article
+        if schema_failed:
             _schema_failed_article = article.id
         if not repeated:
             _scoring_failures += 1
